@@ -19,6 +19,7 @@ const operations = [
   'mkdir',
   'remove',
   'retire',
+  'open-spool',
 ] as const;
 const statuses = [
   'ok',
@@ -180,6 +181,7 @@ function validate(record: FileRecord, response: boolean): void {
           throw new ProtocolError();
         break;
       case 'commit':
+      case 'open-spool':
       case 'open-download':
         if (arg !== 0n || value > maximum) throw new ProtocolError();
         break;
@@ -215,6 +217,7 @@ function validate(record: FileRecord, response: boolean): void {
       valid = id !== 0n && arg <= maximum && value === 0n && !data.length;
       break;
     case 'abort':
+    case 'open-spool':
     case 'open-download':
     case 'close-download':
     case 'remove':

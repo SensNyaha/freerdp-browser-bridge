@@ -36,7 +36,7 @@ void validate_page(const Record &r) {
 }
 void validate(const Record &r, bool response) {
   const auto op = static_cast<unsigned>(r.operation);
-  if (op < 1 || op > 12 || r.data.size() > ::bridge::files::maximum_io_bytes) throw ProtocolError();
+  if (op < 1 || op > static_cast<unsigned>(Operation::open_spool) || r.data.size() > ::bridge::files::maximum_io_bytes) throw ProtocolError();
   (void)code(r.status);
   if (response) {
     if (r.flags) throw ProtocolError();
@@ -66,6 +66,7 @@ void validate(const Record &r, bool response) {
         throw ProtocolError();
       break;
     case Operation::commit:
+    case Operation::open_spool:
     case Operation::open_download:
       if (r.argument || r.value > maximum) throw ProtocolError();
       break;
@@ -93,6 +94,7 @@ void validate(const Record &r, bool response) {
     valid = r.id && r.argument <= maximum && !r.value && empty(r);
     break;
   case Operation::abort:
+  case Operation::open_spool:
   case Operation::open_download:
   case Operation::close_download:
   case Operation::remove:

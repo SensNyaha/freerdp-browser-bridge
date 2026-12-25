@@ -1,3 +1,4 @@
+import { closeOwnedBrowser } from '../fixtures/browser-close.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -50,7 +51,7 @@ async function fixture(run) {
     assert.deepEqual(errors, []);
     assert.equal(await page.evaluate(() => window.execution), 0);
   } finally {
-    await browser?.close();
+    await closeOwnedBrowser(browser);
     await new Promise((resolve) => server.close(resolve));
   }
 }

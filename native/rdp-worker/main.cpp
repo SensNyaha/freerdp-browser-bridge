@@ -7,8 +7,10 @@
 #include "microphone_opus.hpp"
 #include "ownership.hpp"
 #include "protocol.hpp"
+#include "../ipc/host_printers.hpp"
 #include "../files/service.hpp"
 #include "../devices/inventory.hpp"
+#include "../printers/cache_ipc.hpp"
 #include <algorithm>
 #include <csignal>
 #include <cstdio>
@@ -131,7 +133,24 @@ std::vector<std::uint8_t> build_payload(const char *transport) {
   extensions |= 1024 | 8192; // Private services; inventory does not advertise device redirection.
 #endif
 #ifdef BRIDGE_WITH_FREERDP
-  extensions |= 32 | 64;
+  extensions |= 32 | 64 | 16384; // Performance/IP settings and private verified TLS peer identity.
+  extensions |= 2097152 | 4194304; // Explicit HTTP CONNECT/SOCKS5 and IPv6 literals.
+  extensions |= 8388608; // Separate proxy credentials over private IPC.
+  extensions |= 16777216 | 33554432; // Explicit OpenSSL TLS security level and certificate server name.
+  extensions |= 67108864; // Certificate validity window is checked before any prompt.
+  extensions |= 134217728; // Per-session redacted FreeRDP diagnostic logging.
+#ifdef BRIDGE_HOST_SERIAL_PORTS
+  extensions |= 131072 | 524288 | 1048576;
+#endif
+#ifdef BRIDGE_HOST_PARALLEL_PORTS
+  extensions |= 262144;
+#endif
+#if defined(BRIDGE_PRINTER_CACHE_FIXTURE) || defined(BRIDGE_WITH_CUPS_PRINTER_BACKEND) || defined(BRIDGE_WITH_WINSPOOL_PRINTER_BACKEND)
+#if defined(BRIDGE_WITH_HOST_PRINTER_CORE) && !defined(BRIDGE_PRINTER_CACHE_FIXTURE)
+  extensions |= 65536; // Private browser spool with explicit preparation.
+#endif
+  extensions |= 32768; // Private cache control; this does not assert physical printer acceptance.
+#endif
 #if (defined(_WIN32) || defined(__linux__)) && defined(CHANNEL_RDPDR_CLIENT) && defined(CHANNEL_DRIVE_CLIENT) && defined(CHANNEL_RDPSND_CLIENT)
   extensions |= 2048 | 4096; // Managed drives and explicit trusted-host XRDP delete compatibility.
 #endif
@@ -254,6 +273,20 @@ int run(bool owned_runtime, int packet_fd = -1) {
     if (!WLog_SetLogLevel(WLog_GetRoot(), WLOG_OFF))
       throw std::runtime_error("FreeRDP logging initialization failed");
 #if defined(_WIN32) || defined(__linux__)
+    bridge::HostPrinterServices printer_services{};
+#ifdef BRIDGE_PRINTER_CACHE_FIXTURE
+    struct RefusingBackend final : bridge::printers::Backend {
+      bridge::printers::OpenResult open(const bridge::ipc::printers::Descriptor &) noexcept override {
+        return {bridge::printers::Outcome::failed,0};
+      }
+      bridge::printers::WriteResult write(std::uint64_t,::bridge::compat::span<const std::uint8_t>) noexcept override {
+        return {bridge::printers::Outcome::failed,0};
+      }
+      bridge::printers::Outcome finish(std::uint64_t) noexcept override { return bridge::printers::Outcome::failed; }
+      bridge::printers::Outcome abort(std::uint64_t) noexcept override { return bridge::printers::Outcome::failed; }
+    } refusing_backend;
+    printer_services = {&refusing_backend,{[](void *) noexcept {},nullptr}};
+#endif
     bridge::Connection connection(
         send,
         [&output](Kind kind, ::bridge::compat::span<const std::uint8_t> bytes) {
@@ -272,7 +305,7 @@ int run(bool owned_runtime, int packet_fd = -1) {
           if (result == DispatchAdmission::busy || result == DispatchAdmission::full)
             return false;
           throw ProtocolError();
-        }, &files);
+        }, &files, printer_services);
 #else
     bridge::Connection connection(send);
 #endif
@@ -295,7 +328,8 @@ int run(bool owned_runtime, int packet_fd = -1) {
       } wiper{payload, header.kind == Kind::secret || header.kind == Kind::input_text ||
                            header.kind == Kind::microphone_pcm ||
                            header.kind == Kind::microphone_opus ||
-                           header.kind == Kind::clipboard_command || header.kind == Kind::file_command};
+                           header.kind == Kind::clipboard_command || header.kind == Kind::file_command ||
+                           header.kind == Kind::printer_cache_setup || header.kind == Kind::printer_cache_event};
       (void)read(payload, false);
       if (ready) {
         const bool management = header.kind == Kind::heartbeat || header.kind == Kind::shutdown;
@@ -325,6 +359,46 @@ int run(bool owned_runtime, int packet_fd = -1) {
         Packet response{Kind::file_result, header.request_id, files.command(payload)};
         SecretWiper response_wiper{response.payload, true};
         send(response);
+      } else if (header.kind == Kind::printer_cache_setup && ready) {
+#ifdef BRIDGE_WITH_FREERDP
+        connection.supply_printer_cache(header.request_id,payload);
+#else
+        // The metadata contract is implemented; production printer activation
+        // still requires resource/OS/driver gates. Never open a backend here.
+        (void)bridge::printers::rdpdr::decode_cache_setup(payload);
+        const auto result = bridge::printers::rdpdr::encode_cache_receipt(1, 0);
+        send({Kind::printer_cache_setup_result, header.request_id, {result.begin(), result.end()}});
+#endif
+      } else if ((header.kind == Kind::printer_cache_prepare || header.kind == Kind::printer_spool_prepare) && ready) {
+#ifdef BRIDGE_WITH_FREERDP
+        const auto status = connection.prepare_printer_cache(payload, header.kind == Kind::printer_spool_prepare);
+#else
+        (void)bridge::printers::rdpdr::decode_cache_prepare(payload);
+        const auto status = bridge::printers::rdpdr::CacheSetupStatus::unavailable;
+#endif
+        const auto result = bridge::printers::rdpdr::encode_cache_receipt(static_cast<std::uint16_t>(status),0);
+        send({Kind::printer_cache_prepare_result,header.request_id,{result.begin(),result.end()}});
+      } else if (header.kind == Kind::printer_cache_commit && ready) {
+#ifdef BRIDGE_WITH_FREERDP
+        connection.commit_printer_cache(header.request_id,payload);
+#else
+        throw ProtocolError();
+#endif
+      } else if (header.kind == Kind::printer_cache_drain && ready) {
+#ifdef BRIDGE_WITH_FREERDP
+        const auto status = connection.drain_printer_cache();
+#else
+        const auto status = bridge::printers::rdpdr::CacheSetupStatus::unavailable;
+#endif
+        const auto result = bridge::printers::rdpdr::encode_cache_receipt(static_cast<std::uint16_t>(status),0);
+        send({Kind::printer_cache_drain_result,header.request_id,{result.begin(),result.end()}});
+      } else if (header.kind == Kind::printer_resource_sample && ready) {
+#ifdef BRIDGE_WITH_FREERDP
+        connection.request_printer_resources(header.request_id);
+#else
+        const auto result = bridge::ipc::printers::encode_resource_snapshot({});
+        send({Kind::printer_resource_snapshot, header.request_id, {result.begin(), result.end()}});
+#endif
       } else if (header.kind == Kind::audio_reset && ready) {
 #ifdef BRIDGE_WITH_FREERDP
         connection.enqueue_audio_reset(header.request_id, payload);
@@ -394,13 +468,21 @@ int run(bool owned_runtime, int packet_fd = -1) {
           std::this_thread::yield();
         }
 #endif
-        connection.configure(payload);
+        try {
+          connection.configure(payload);
+        } catch (const bridge::PortConfigurationError &) {
+          // Stable refusal code; no path, alias or driver bytes cross IPC.
+          error(header.request_id, 12);
+          return 2;
+        }
         send({Kind::configure_ack, header.request_id, {}});
       } else if (header.kind == Kind::secret && ready) {
         connection.secret(payload);
         send({Kind::secret_ack, header.request_id, {}});
-      } else if (header.kind == Kind::connect && ready) {
-        connection.start();
+      } else if (ready && (header.kind == Kind::connect || header.kind == Kind::connect_with_port_audit ||
+                          header.kind == Kind::connect_with_port_audit_v2)) {
+        connection.start(header.kind == Kind::connect_with_port_audit_v2 ? 2U :
+                         header.kind == Kind::connect_with_port_audit ? 1U : 0U);
         send({Kind::connect_ack, header.request_id, {}});
       } else if (header.kind == Kind::certificate_decision && ready) {
         connection.decide(payload);
@@ -484,16 +566,38 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
                  "\"processResourceBatch\":true,"
 #endif
+#if defined(BRIDGE_PRINTER_CACHE_FIXTURE) || defined(BRIDGE_WITH_CUPS_PRINTER_BACKEND) || defined(BRIDGE_WITH_WINSPOOL_PRINTER_BACKEND)
+#if defined(BRIDGE_WITH_HOST_PRINTER_CORE) && !defined(BRIDGE_PRINTER_CACHE_FIXTURE)
+                 "\"browserSpool\":true,"
+#endif
+                 "\"printerCacheControl\":true,"
+#endif
 #if defined(_WIN32) || defined(__linux__)
                  "\"fileService\":true,"
+#endif
+#ifdef BRIDGE_HOST_SERIAL_PORTS
+                 "\"hostPorts\":true,"
+                 "\"hostPortActivity\":true,"
+                 "\"hostPortActivityV2\":true,"
+#endif
+#ifdef BRIDGE_HOST_PARALLEL_PORTS
+                 "\"hostParallel\":true,"
 #endif
 #if defined(BRIDGE_WITH_FREERDP) && (defined(_WIN32) || defined(__linux__)) && defined(CHANNEL_RDPDR_CLIENT) && defined(CHANNEL_DRIVE_CLIENT) && defined(CHANNEL_RDPSND_CLIENT)
                  "\"managedDrives\":true,"
                  "\"xrdpLegacyDelete\":true,"
 #endif
+#ifdef BRIDGE_WITH_FREERDP
+                 "\"rdpProxy\":true,"
+                 "\"rdpProxyIpv6\":true,"
+                 "\"rdpProxyAuth\":true,"
+                 "\"rdpTlsSecurityLevel\":true,"
+                 "\"rdpServerName\":true,"
+                 "\"certificateValidity\":true,"
+#endif
                  "\"connectCore\":"
 #ifdef BRIDGE_WITH_FREERDP
-                 "true,\"performanceSettings\":true,\"ipSettings\":true,\"jpegCapture\":true,"
+                 "true,\"verifiedPeer\":true,\"performanceSettings\":true,\"ipSettings\":true,\"jpegCapture\":true,"
                  "\"h264Capture\":true,"
                  "\"basicInput\":true,"
                  "\"unicodeInput\":true,"
@@ -514,9 +618,9 @@ int main(int argc, char **argv) {
 #endif
                  "\"pipelineStats\":true,\"cursor\":true,\"videoQuality\":true,"
 #ifdef CHANNEL_DISP_CLIENT
-                 "\"displayControl\":true},"
+                 "\"displayControl\":true,\"freeRdpLogging\":true},"
 #else
-                 "\"displayControl\":false},"
+                 "\"displayControl\":false,\"freeRdpLogging\":true},"
 #endif
 #else
                  "false,\"performanceSettings\":false,\"ipSettings\":false,\"jpegCapture\":false,"

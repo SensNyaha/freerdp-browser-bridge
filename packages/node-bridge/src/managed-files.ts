@@ -111,6 +111,12 @@ export interface FileDownload {
   read(): Promise<Buffer>;
   close(): Promise<void>;
 }
+export type PrintDownload = (
+  jobId: string,
+  nativeId: bigint,
+  size: number,
+  signal?: AbortSignal,
+) => Promise<FileDownload>;
 type Cached = ManagedFile & { nativeId: bigint; parent: bigint };
 type Active = {
   kind: 'upload' | 'download' | 'operation';
@@ -160,8 +166,16 @@ export class ManagedFiles {
     ) => Promise<FileRecord>,
     private readonly guard: () => void,
     private readonly fatal: () => void,
+    bindPrintDownload?: (download: PrintDownload) => void,
   ) {
     this.policy = resolveManagedFilesPolicy(policy);
+    bindPrintDownload?.((fileId, nativeId, size, signal) =>
+      this.#startDownload(
+        { fileId, nativeId, size, parent: 0n, kind: 'file', name: 'print.prn' },
+        true,
+        signal,
+      ),
+    );
   }
   authorize(): void {
     this.guard();
@@ -259,6 +273,7 @@ export class ManagedFiles {
               'write',
               'commit',
               'open-download',
+              'open-spool',
               'read',
               'close-download',
               'abort',
@@ -692,13 +707,20 @@ export class ManagedFiles {
   }
   async download(fileId: string, signal?: AbortSignal): Promise<FileDownload> {
     this.authorize();
-    const cached = this.lookup(fileId, false),
-      active = this.acquire('download', signal);
+    return this.#startDownload(this.lookup(fileId, false), false, signal);
+  }
+  async #startDownload(
+    cached: Cached,
+    spool: boolean,
+    signal?: AbortSignal,
+  ): Promise<FileDownload> {
+    this.authorize();
+    const active = this.acquire('download', signal);
     try {
       const result = await this.command(
         active,
         {
-          operation: 'open-download',
+          operation: spool ? 'open-spool' : 'open-download',
           id: cached.nativeId,
           argument: 0n,
           value: 0n,
@@ -713,6 +735,8 @@ export class ManagedFiles {
             active.nativeId = cached.nativeId;
             active.opened = true;
             active.size = Number(reply.value);
+            if (spool && active.size !== cached.size)
+              throw new FileError('FILE_FAILED');
           }
         },
       );

@@ -37,7 +37,7 @@ StoreStatus FileService::initialize(const WireRecord &request) {
   auto made = Sandbox::create(std::move(root.second), {{request.id, request.argument,
                                       static_cast<std::uint32_t>(request.value)}, 1024 * 1024});
   if (made.first != StoreStatus::ok) return StoreStatus::retained;
-  store_.emplace(std::move(made.second));
+  store_ = std::make_shared<Sandbox>(std::move(made.second));
   xrdp_legacy_delete_ = (request.flags & 1U) != 0;
   return StoreStatus::ok;
 }
@@ -104,16 +104,18 @@ WireRecord FileService::execute(const WireRecord &request, std::vector<std::uint
     result.status = store_->remove(request.id);
     if (result.status == StoreStatus::ok) upload_.reset();
     break;
-  case Operation::open_download: {
+  case Operation::open_download:
+  case Operation::open_spool: {
     if (download_) { result.status = StoreStatus::busy;break; }
-    auto opened = store_->open_download(request.id);
+    auto opened = request.operation == Operation::open_spool ? store_->open_spool(request.id)
+                                                             : store_->open_download(request.id);
     result.status = opened.status;
     if (opened.status != StoreStatus::ok) break;
-    const auto info = store_->info(request.id);
+    const auto info = opened.view.size();
     result.status = info.status;
     if (info.status != StoreStatus::ok) break;
-    result.value = info.info.bytes;
-    download_.emplace(Transfer{request.id, 0, info.info.bytes, std::move(opened.view)});
+    result.value = info.bytes;
+    download_.emplace(Transfer{request.id, 0, info.bytes, std::move(opened.view)});
     break;
   }
   case Operation::read: {

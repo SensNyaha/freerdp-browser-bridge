@@ -20,6 +20,22 @@ const subdir = () =>
     maxLength: 253,
     pattern: '^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$',
   });
+const freeRdpLogLevels = [
+  'OFF',
+  'FATAL',
+  'ERROR',
+  'WARN',
+  'INFO',
+  'DEBUG',
+  'TRACE',
+] as const;
+const freeRdpLogFilter = () =>
+  Type.String({
+    minLength: 3,
+    maxLength: 256,
+    pattern:
+      '^[A-Za-z0-9_*-]+(?:\\.[A-Za-z0-9_*-]+)*:(OFF|FATAL|ERROR|WARN|INFO|DEBUG|TRACE)$',
+  });
 const array = <T extends ReturnType<typeof object>>(schema: T) =>
   Type.Optional(Type.Array(schema, { maxItems: 16 }));
 const channel = () =>
@@ -36,7 +52,13 @@ export const SessionCreateSchema = object({
       pattern: '^[^\\s\\u0000-\\u001f]+$',
     }),
     port: number(1, 65535),
-    serverName: optText(253),
+    serverName: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: 253,
+        pattern: '^[^\\s\\u0000-\\u001f]+$',
+      }),
+    ),
     preferIPv6: bool(),
     forceIpVersion: Type.Optional(
       Type.Union([Type.Literal(4), Type.Literal(6), Type.Null()]),
@@ -174,12 +196,11 @@ export const SessionCreateSchema = object({
       serial: array(
         object({
           name: name(),
-          path: text(),
           driver: Type.Optional(choice('Serial', 'SerCx', 'SerCx2')),
           permissive: bool(),
         }),
       ),
-      parallel: array(object({ name: name(), path: text() })),
+      parallel: array(object({ name: name() })),
       usb: array(
         object({
           match: object({
@@ -238,10 +259,10 @@ export const SessionCreateSchema = object({
   ),
   diagnostics: Type.Optional(
     object({
-      freeRdpLogLevel: Type.Optional(
-        choice('OFF', 'FATAL', 'ERROR', 'WARN', 'INFO', 'DEBUG', 'TRACE'),
+      freeRdpLogLevel: Type.Optional(choice(...freeRdpLogLevels)),
+      freeRdpLogFilters: Type.Optional(
+        Type.Array(freeRdpLogFilter(), { maxItems: 16 }),
       ),
-      freeRdpLogFilters: Type.Optional(Type.Array(text(256), { maxItems: 16 })),
     }),
   ),
 });
@@ -256,22 +277,105 @@ export class ConfigError extends Error {
   }
 }
 
-/** Initial safe policy: privileged settings require a separate future admin-policy resolver. */
-export function validateSessionConfig(value: unknown): SessionCreate {
+/** Fixed device class for a rejected host-port policy selection. */
+export class HostPortPolicyError extends ConfigError {
+  constructor(readonly device: 'serial' | 'parallel') {
+    super();
+  }
+}
+
+/** Trusted host aliases only; physical queue/driver/port bindings stay in the host SDK. */
+export interface SessionConfigPolicy {
+  readonly hostPrinterNames?: readonly string[];
+  readonly hostSerialNames?: readonly string[];
+  readonly hostParallelNames?: readonly string[];
+}
+function policyNames(
+  policy: SessionConfigPolicy | undefined,
+  key: 'hostPrinterNames' | 'hostSerialNames' | 'hostParallelNames',
+): ReadonlySet<string> {
+  const allowed = new Set<string>();
+  if (policy === undefined) return allowed;
+  if (!policy || typeof policy !== 'object' || Array.isArray(policy))
+    throw new ConfigError();
+  const prototype = Object.getPrototypeOf(policy);
+  if (prototype !== null && prototype !== Object.prototype)
+    throw new ConfigError();
+  for (const own of Reflect.ownKeys(policy)) {
+    if (
+      own !== 'hostPrinterNames' &&
+      own !== 'hostSerialNames' &&
+      own !== 'hostParallelNames'
+    )
+      throw new ConfigError();
+    const descriptor = Object.getOwnPropertyDescriptor(policy, own);
+    if (!descriptor || !('value' in descriptor)) throw new ConfigError();
+  }
+  const names = policy[key];
+  if (names === undefined) return allowed;
+  if (!Array.isArray(names) || names.length > 128) throw new ConfigError();
+  const folded = new Set<string>();
+  for (const name of names) {
+    if (
+      typeof name !== 'string' ||
+      !name.length ||
+      name.length > 64 ||
+      name.trim() !== name ||
+      !/^[A-Za-z0-9_ -]+$/.test(name) ||
+      folded.has(name.toLowerCase())
+    )
+      throw new ConfigError();
+    allowed.add(name);
+    folded.add(name.toLowerCase());
+  }
+  return allowed;
+}
+function hostPrinterNames(policy?: SessionConfigPolicy): ReadonlySet<string> {
+  return policyNames(policy, 'hostPrinterNames');
+}
+function hostSerialNames(policy?: SessionConfigPolicy): ReadonlySet<string> {
+  return policyNames(policy, 'hostSerialNames');
+}
+function hostParallelNames(policy?: SessionConfigPolicy): ReadonlySet<string> {
+  return policyNames(policy, 'hostParallelNames');
+}
+/** Privileged settings stay refused except explicitly admitted host aliases. */
+export function validateSessionConfig(
+  value: unknown,
+  policy?: SessionConfigPolicy,
+): SessionCreate {
   if (!validator.Check(value)) throw new ConfigError();
+  const printers = hostPrinterNames(policy);
+  const serialNames = hostSerialNames(policy);
+  const parallelNames = hostParallelNames(policy);
   const r = value.redirection;
+  const uniqueAliases = (
+    items: readonly { name: string }[] | undefined,
+    allowed: ReadonlySet<string>,
+    device: 'serial' | 'parallel',
+  ) => {
+    const folded = new Set<string>();
+    for (const item of items ?? []) {
+      if (!allowed.has(item.name) || folded.has(item.name.toLowerCase()))
+        throw new HostPortPolicyError(device);
+      folded.add(item.name.toLowerCase());
+    }
+  };
+  uniqueAliases(r?.serial, serialNames, 'serial');
+  uniqueAliases(r?.parallel, parallelNames, 'parallel');
   if (
-    value.target.serverName ||
     value.auth.passwordHash ||
     value.auth.mode === 'restricted-admin' ||
-    value.security?.tlsSecurityLevel != null ||
     value.security?.minimumTls === null ||
+    value.security?.tlsSecurityLevel === null ||
     r?.drives?.some((drive) => drive.source.kind === 'host-path') ||
-    r?.serial?.length ||
-    r?.parallel?.length ||
     r?.usb?.length ||
     r?.smartcards?.length ||
-    r?.printers?.some((printer) => printer.mode === 'host') ||
+    r?.printers?.some(
+      (printer) =>
+        printer.mode === 'host' &&
+        (!printer.name || !printers.has(printer.name)),
+    ) ||
     r?.staticChannels?.length ||
     r?.dynamicChannels?.length
   )

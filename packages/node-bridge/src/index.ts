@@ -12,6 +12,10 @@ export * from './microphone-ownership.js';
 export * from './clipboard-ownership.js';
 export * from './clipboard-transfer.js';
 export * from './managed-files.js';
+export * from './certificate-trust.js';
+export * from './free-rdp-log.js';
+export * from './host-printers.js';
+export * from './host-ports.js';
 export type {
   HostInventoryRequest,
   HostInventoryReport,
@@ -30,6 +34,12 @@ export type {
 } from './runtime-recovery.js';
 import { RuntimeOwner, RuntimeOwnerError } from './runtime-owner.js';
 import { selectManagedDrives } from './drive-selection.js';
+import { WorkerPeerScope } from './worker-peer-scope.js';
+import { WorkerPrinterCacheIo } from './printer-cache-io.js';
+import {
+  projectHostPrinterResourceDiagnostics,
+  type HostPrinterResourceDiagnostics,
+} from './host-printers.js';
 import {
   selectRuntimeCohort,
   RuntimeRecoveryError,
@@ -42,6 +52,7 @@ import { SeqpacketOwner, loadPacketAddon } from './seqpacket-owner.js';
 import { selectWorkerIpc, type WorkerIpcTransport } from './ipc-selection.js';
 import { PcmSource } from './pcm-source.js';
 import { OpusSource } from './opus-source.js';
+import type { FreeRdpLogEntry, FreeRdpLogLevel } from './free-rdp-log.js';
 import { workerResidentBytes, ProcessSampleError } from './process-resident.js';
 import { workerCpuMicros } from './process-cpu.js';
 import { windowsProcessResourceBatch } from './process-resource-batch.js';
@@ -64,6 +75,14 @@ import {
 import { basename, dirname, join, resolve } from 'node:path';
 import {
   Kind,
+  decodePrinterJobReady,
+  decodeHostPortActivity,
+  encodeHostPrinterCachePrepare,
+  decodeHostPrinterCacheReceipt,
+  HOST_PRINTER_CACHE_MAX_SETUP,
+  decodeHostPrinterResourceSnapshot,
+  type HostPrinterResourceSnapshot,
+  HEADER_BYTES,
   encodeHostInventoryRequest,
   decodeHostInventoryRequest,
   decodeHostInventoryReport,
@@ -75,8 +94,11 @@ import {
   encodePacket,
   helloPayload,
   encodeConnectionSettings,
+  validRdpProxyHost,
   decodeConnectionState,
   decodeCertificatePrompt,
+  decodeVerifiedRdpPeer,
+  type VerifiedRdpPeer,
   encodeCertificateDecision,
   decodeCapturedFrame,
   decodeAvcFrame,
@@ -208,6 +230,8 @@ export interface WorkerOptions {
   maxPendingRequests?: number;
   maxWriteBytes?: number;
   ipcTransport?: WorkerIpcTransport;
+  /** Optional host sink for bounded, native-redacted per-session FreeRDP logs. */
+  onFreeRdpLog?: (entry: FreeRdpLogEntry) => void;
   /** Trusted host sampled RSS policy; omitted means no resident watchdog. */
   maxResidentBytes?: number;
   /** 100..60,000 ms; requires maxResidentBytes, default 1,000 ms. */
@@ -278,6 +302,17 @@ type CombinedQuery = {
 
 /** Owns exactly one native lifecycle process; readiness does not imply an RDP connection. */
 export class WorkerProcess extends EventEmitter {
+  readonly #peerScopeOwner = new WorkerPeerScope(this);
+  readonly #printerCacheIo = new WorkerPrinterCacheIo(this, {
+    setupId: () => {
+      if (this.status !== 'ready' || !this.peerIdentity || this.rdpTerminal)
+        throw new WorkerError('INVALID_STATE');
+      return ++this.sequence;
+    },
+    write: (packet) => this.writePrinterCache(packet),
+    fail: () => this.fail('IPC_PROTOCOL_ERROR'),
+    timeoutMs: () => this.options.requestTimeoutMs,
+  });
   private child: ChildProcessWithoutNullStreams | undefined;
   private directory: string | undefined;
   private runtimeOwner: RuntimeOwner | undefined;
@@ -305,7 +340,29 @@ export class WorkerProcess extends EventEmitter {
   private status: Status = 'created';
   private report: WorkerBuild | undefined;
   private connectionRequested = false;
+  private proxiedConnection = false;
+  private expectedPortActivity:
+    | { serial: boolean; parallel: boolean; version: 1 | 2 }
+    | undefined;
+  private portActivitySeen = false;
+  private printerPrepareAttempted = false;
+  private printerPrepared = false;
+  private spoolPrepared = false;
+  private printerResourceFlight:
+    | Promise<HostPrinterResourceSnapshot | undefined>
+    | undefined;
+  private printerResourceSequence = 0n;
+  private printerResourceTimer: NodeJS.Timeout | undefined;
+  private printerResourceProbe: AbortController | undefined;
+  private printerResourceDiagnostics:
+    | HostPrinterResourceDiagnostics
+    | undefined;
   private certificatePrompt: CertificatePrompt | undefined;
+  private peerExpectation: { port: number; allowPrompt: boolean } | undefined;
+  private approvedPeer: CertificatePrompt | undefined;
+  private peerReportSeen = false;
+  private peerIdentity: VerifiedRdpPeer | undefined;
+  private rdpTerminal = false;
   private cursorState: CursorState | undefined;
   private displayState: DisplayState | undefined;
   private resizing = false;
@@ -341,13 +398,21 @@ export class WorkerProcess extends EventEmitter {
       }
     | undefined;
   private capturing = false;
-  private readonly options: Required<WorkerOptions>;
+  private readonly options: Required<Omit<WorkerOptions, 'onFreeRdpLog'>>;
+  private readonly onFreeRdpLog: ((entry: FreeRdpLogEntry) => void) | undefined;
   private packetOwner: SeqpacketOwner | undefined;
   private ipcInput: Writable | SeqpacketOwner | undefined;
+  private cacheWriteBytes = 0;
   private retirementFailed = false;
 
   constructor(options: WorkerOptions) {
     super();
+    if (
+      options.onFreeRdpLog !== undefined &&
+      typeof options.onFreeRdpLog !== 'function'
+    )
+      throw new WorkerError('INVALID_OPTIONS');
+    this.onFreeRdpLog = options.onFreeRdpLog;
     this.options = {
       workerPath: resolve(options.workerPath),
       runtimeRoot: resolve(options.runtimeRoot),
@@ -448,6 +513,7 @@ export class WorkerProcess extends EventEmitter {
       this.status !== 'ready' ||
       this.connectionRequested ||
       this.managedFilesAttempted ||
+      this.printerPrepareAttempted ||
       this.inventoryAttempted
     )
       throw new WorkerError('INVALID_STATE');
@@ -473,6 +539,188 @@ export class WorkerProcess extends EventEmitter {
     }
   }
 
+  /** Descriptor-free trusted preparation. Public printer selection remains
+   * separately capability gated; ordinary current runtimes omit this feature.
+   */
+  async nativePreparePrinterCache(
+    timeoutMs = Math.max(100, Math.min(10000, this.options.requestTimeoutMs)),
+    spool = false,
+  ): Promise<void> {
+    if (
+      this.status !== 'ready' ||
+      this.connectionRequested ||
+      this.inventoryAttempted ||
+      this.printerPrepareAttempted
+    )
+      throw new WorkerError('INVALID_STATE');
+    if (
+      !this.report?.capabilities.printerCacheControl ||
+      (spool &&
+        (!this.report.capabilities.browserSpool ||
+          !this.managedFilesInitialized))
+    )
+      throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+    const payload = encodeHostPrinterCachePrepare(timeoutMs);
+    this.printerPrepareAttempted = true;
+    const reply = await this.request(
+      spool ? Kind.PrinterSpoolPrepare : Kind.PrinterCachePrepare,
+      Kind.PrinterCachePrepareResult,
+      payload,
+    );
+    try {
+      const result = decodeHostPrinterCacheReceipt(reply.payload);
+      if (result.revision !== 0n) {
+        this.fail('IPC_UNEXPECTED_REPLY');
+        throw new WorkerError('IPC_UNEXPECTED_REPLY');
+      }
+      if (result.status !== 0)
+        throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+      this.spoolPrepared = spool;
+      this.printerPrepared = true;
+    } finally {
+      reply.payload.fill(0);
+    }
+  }
+
+  private sampleHostPrinterResources(
+    signal: AbortSignal,
+  ): Promise<HostPrinterResourceSnapshot | undefined> {
+    if (signal.aborted)
+      return Promise.reject(new ProcessSampleError('PROCESS_SAMPLE_CANCELLED'));
+    if (!this.printerPrepared || !this.rdpConnected)
+      return Promise.resolve(undefined);
+    if (this.printerResourceFlight) return this.printerResourceFlight;
+    const completion = this.request(
+      Kind.PrinterResourceSample,
+      Kind.PrinterResourceSnapshot,
+      Buffer.alloc(0),
+      Math.min(3000, this.options.requestTimeoutMs),
+    )
+      .then((reply) => {
+        try {
+          const sample = decodeHostPrinterResourceSnapshot(reply.payload);
+          if (sample.sequence === 0n) {
+            if (this.rdpTerminal || !this.rdpConnected) return undefined;
+            throw new ProcessSampleError('PROCESS_SAMPLE_UNAVAILABLE');
+          }
+          if (sample.sequence <= this.printerResourceSequence)
+            throw new ProtocolError();
+          this.printerResourceSequence = sample.sequence;
+          this.publishHostPrinterResourceDiagnostics(
+            projectHostPrinterResourceDiagnostics(sample),
+          );
+          return sample;
+        } catch (error) {
+          if (error instanceof ProcessSampleError) throw error;
+          this.fail('IPC_UNEXPECTED_REPLY');
+          throw new WorkerError('IPC_UNEXPECTED_REPLY');
+        } finally {
+          reply.payload.fill(0);
+        }
+      })
+      .finally(() => {
+        if (this.printerResourceFlight === completion)
+          this.printerResourceFlight = undefined;
+      });
+    this.printerResourceFlight = completion;
+    return completion;
+  }
+
+  private printerResourceTotals(
+    sample: HostPrinterResourceSnapshot | undefined,
+  ): { bytes: number; micros: number } {
+    if (!sample || !sample.supported) return { bytes: 0, micros: 0 };
+    if (!sample.sampleValid || sample.resourceError)
+      throw new ProcessSampleError('PROCESS_SAMPLE_UNAVAILABLE');
+    return {
+      bytes: sample.helperWorkingSetBytes,
+      micros: sample.helperCpuMicros,
+    };
+  }
+
+  private publishHostPrinterResourceDiagnostics(
+    value: HostPrinterResourceDiagnostics,
+  ): void {
+    this.printerResourceDiagnostics = value;
+    this.emit('host-printer-resources', value);
+  }
+
+  private publishHostPrinterResourcesUnavailable(): void {
+    const previous = this.printerResourceDiagnostics;
+    this.publishHostPrinterResourceDiagnostics(
+      Object.freeze({
+        activeJobs: previous?.activeJobs ?? 0,
+        uncertainJobs: previous?.uncertainJobs ?? 0,
+        backendRetained: previous?.backendRetained ?? 0,
+        backendUncertain: previous?.backendUncertain ?? 0,
+        chargedBytes: previous?.chargedBytes ?? 0,
+        helperResourceState: 'unavailable',
+        started: previous?.started ?? false,
+        retired: previous?.retired ?? false,
+        joined: previous?.joined ?? false,
+        forced: previous?.forced ?? false,
+      }),
+    );
+  }
+
+  private startHostPrinterResourceSampling(): void {
+    if (
+      !this.printerPrepared ||
+      !this.rdpConnected ||
+      this.printerResourceTimer
+    )
+      return;
+    this.checkHostPrinterResources();
+    this.printerResourceTimer = setInterval(
+      () => this.checkHostPrinterResources(),
+      1000,
+    );
+    this.printerResourceTimer.unref();
+  }
+
+  private stopHostPrinterResourceSampling(): void {
+    if (this.printerResourceTimer) clearInterval(this.printerResourceTimer);
+    this.printerResourceTimer = undefined;
+    this.printerResourceProbe?.abort();
+    this.printerResourceProbe = undefined;
+  }
+
+  private checkHostPrinterResources(): void {
+    if (
+      this.status !== 'ready' ||
+      !this.printerPrepared ||
+      !this.rdpConnected ||
+      this.printerResourceProbe
+    )
+      return;
+    const probe = new AbortController();
+    this.printerResourceProbe = probe;
+    void this.sampleHostPrinterResources(probe.signal)
+      .then((sample) => {
+        if (
+          this.printerResourceProbe === probe &&
+          !probe.signal.aborted &&
+          !sample
+        )
+          this.publishHostPrinterResourcesUnavailable();
+      })
+      .catch((error: unknown) => {
+        if (
+          this.printerResourceProbe === probe &&
+          !probe.signal.aborted &&
+          this.status === 'ready' &&
+          this.rdpConnected &&
+          (!(error instanceof ProcessSampleError) ||
+            error.code === 'PROCESS_SAMPLE_UNAVAILABLE')
+        )
+          this.publishHostPrinterResourcesUnavailable();
+      })
+      .finally(() => {
+        if (this.printerResourceProbe === probe)
+          this.printerResourceProbe = undefined;
+      });
+  }
+
   /** Private native service, not a public session/drive authorization API.
    * Exactly one file RPC may be pending. Read/list data is caller-owned.
    * Unknown completion fails the worker through the ordinary IPC deadline.
@@ -482,6 +730,11 @@ export class WorkerProcess extends EventEmitter {
       throw new WorkerError('INVALID_STATE');
     if (!this.report?.capabilities.fileService)
       throw new WorkerError('FILES_NOT_IMPLEMENTED');
+    if (
+      command.operation === 'open-spool' &&
+      (!this.spoolPrepared || !this.rdpConnected || !this.peerIdentity)
+    )
+      throw new WorkerError('INVALID_STATE');
     if (this.fileRequest) throw new WorkerError('FILES_BUSY');
     const request: FileRecord = {
       ...command,
@@ -585,7 +838,12 @@ export class WorkerProcess extends EventEmitter {
   }
 
   private setState(state: Status): void {
+    if (state !== 'ready') this.stopHostPrinterResourceSampling();
     if (state !== 'ready') this.clipboardStatus = undefined;
+    if (state !== 'ready') this.peerIdentity = undefined;
+    if (['closing', 'closed', 'failed'].includes(state))
+      this.#peerScopeOwner.retire();
+    if (state === 'closed' || state === 'failed') this.approvedPeer = undefined;
     this.status = state;
     this.emit('state', state);
   }
@@ -593,6 +851,7 @@ export class WorkerProcess extends EventEmitter {
     this.runtimePreparation.abort();
     if (this.status === 'closed' || this.status === 'failed') return;
     this.setState('failed');
+    this.#printerCacheIo.cancel();
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = undefined;
     this.stopResidentWatchdog();
@@ -621,7 +880,17 @@ export class WorkerProcess extends EventEmitter {
       });
     if (this.batchResourcesSupported())
       return this.sampleResourceUsage(pid, signal).then((value) => value.bytes);
-    return workerResidentBytes(pid, this.options.workerPath, signal);
+    return Promise.all([
+      workerResidentBytes(pid, this.options.workerPath, signal),
+      this.sampleHostPrinterResources(signal),
+    ]).then(([bytes, printer]) => {
+      if (signal.aborted)
+        throw new ProcessSampleError('PROCESS_SAMPLE_CANCELLED');
+      const total = bytes + this.printerResourceTotals(printer).bytes;
+      if (!Number.isSafeInteger(total) || total < 1)
+        throw new ProcessSampleError('PROCESS_SAMPLE_INVALID');
+      return total;
+    });
   }
 
   private batchResourcesSupported(): boolean {
@@ -645,9 +914,29 @@ export class WorkerProcess extends EventEmitter {
     pid: number,
     signal: AbortSignal,
   ): Promise<ProcessResources> {
-    return this.batchResourcesSupported()
+    const startedNs = process.hrtime.bigint();
+    const processSample = this.batchResourcesSupported()
       ? windowsProcessResourceBatch(pid, this.options.workerPath, signal)
       : windowsProcessResources(pid, this.options.workerPath, signal);
+    return Promise.all([
+      processSample,
+      this.sampleHostPrinterResources(signal),
+    ]).then(([worker, printer]) => {
+      if (signal.aborted)
+        throw new ProcessSampleError('PROCESS_SAMPLE_CANCELLED');
+      const totals = this.printerResourceTotals(printer);
+      const bytes = worker.bytes + totals.bytes;
+      const micros = worker.micros + totals.micros;
+      const completedNs = process.hrtime.bigint();
+      if (
+        !Number.isSafeInteger(bytes) ||
+        bytes < 1 ||
+        !Number.isSafeInteger(micros) ||
+        micros < 0
+      )
+        throw new ProcessSampleError('PROCESS_SAMPLE_INVALID');
+      return { bytes, micros, startedNs, completedNs };
+    });
   }
 
   private combinedResources(
@@ -786,7 +1075,20 @@ export class WorkerProcess extends EventEmitter {
         });
         return value.micros;
       });
-    return workerCpuMicros(pid, this.options.workerPath, signal);
+    const startedNs = process.hrtime.bigint();
+    return Promise.all([
+      workerCpuMicros(pid, this.options.workerPath, signal),
+      this.sampleHostPrinterResources(signal),
+    ]).then(([micros, printer]) => {
+      if (signal.aborted)
+        throw new ProcessSampleError('PROCESS_SAMPLE_CANCELLED');
+      const total = micros + this.printerResourceTotals(printer).micros;
+      const completedNs = process.hrtime.bigint();
+      if (!Number.isSafeInteger(total) || total < 0)
+        throw new ProcessSampleError('PROCESS_SAMPLE_INVALID');
+      this.cpuQueryBrackets.set(signal, { startedNs, completedNs });
+      return total;
+    });
   }
 
   private stopCpuWatchdog(): void {
@@ -912,10 +1214,78 @@ export class WorkerProcess extends EventEmitter {
         join(dirname(await realpath(this.options.workerPath)), 'rdp-ipc.node'),
       ),
       {
-        maxRecords: this.options.maxPendingRequests,
-        maxBytes: this.options.maxWriteBytes,
+        maxRecords: Math.min(
+          Number.MAX_SAFE_INTEGER,
+          this.options.maxPendingRequests + 1,
+        ),
+        // Ordinary requests retain their own maxWriteBytes admission. One
+        // separately owned cache setup may need the full bounded seed frame.
+        maxBytes: Math.min(
+          Number.MAX_SAFE_INTEGER,
+          this.options.maxWriteBytes +
+            HEADER_BYTES +
+            HOST_PRINTER_CACHE_MAX_SETUP,
+        ),
       },
     );
+  }
+
+  private readFreeRdpLogs(stderr: NodeJS.ReadableStream): void {
+    const prefix = 'BRIDGE_LOG:';
+    const levels = new Set<FreeRdpLogLevel>([
+      'FATAL',
+      'ERROR',
+      'WARN',
+      'INFO',
+      'DEBUG',
+      'TRACE',
+    ]);
+    const maxLine = 768;
+    let line = '';
+    let oversized = false;
+    const accept = (value: string): void => {
+      if (!value.startsWith(prefix)) return;
+      const separator = value.indexOf(':', prefix.length);
+      if (separator < 0) return;
+      const level = value.slice(prefix.length, separator) as FreeRdpLogLevel;
+      if (!levels.has(level)) return;
+      const text = value.slice(separator + 1);
+      if (text.length > 512 || !/^[\x20-\x7e]*$/.test(text)) return;
+      const entry: FreeRdpLogEntry = Object.freeze({ level, text });
+      try {
+        this.onFreeRdpLog?.(entry);
+      } catch {
+        /* A host log sink failure never changes worker state. */
+      }
+      try {
+        this.emit('free-rdp-log', entry);
+      } catch {
+        /* A subscriber failure never changes worker state. */
+      }
+    };
+    stderr.on('data', (chunk: Buffer | string) => {
+      const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      let offset = 0;
+      while (offset < bytes.length) {
+        const newline = bytes.indexOf(0x0a, offset);
+        const end = newline < 0 ? bytes.length : newline;
+        const piece = bytes.subarray(offset, end);
+        if (!oversized) {
+          if (line.length + piece.length <= maxLine)
+            line += piece.toString('latin1');
+          else {
+            line = '';
+            oversized = true;
+          }
+        }
+        if (newline < 0) break;
+        if (!oversized) accept(line.endsWith('\r') ? line.slice(0, -1) : line);
+        line = '';
+        oversized = false;
+        offset = newline + 1;
+      }
+    });
+    stderr.on('error', () => {});
   }
 
   /** Trusted colocated helper only; normal cancellation waits for its ownership receipt. */
@@ -1075,7 +1445,7 @@ export class WorkerProcess extends EventEmitter {
       this.ipcInput = input;
       if (this.packetOwner) child.stdout.resume();
       this.closedPromise = new Promise<void>((done) =>
-        child.once('close', () => {
+        child.once('close', (code, signal) => {
           if (this.status !== 'closing' && this.status !== 'failed')
             this.fail('WORKER_EXITED');
           if (this.heartbeat) clearInterval(this.heartbeat);
@@ -1085,11 +1455,21 @@ export class WorkerProcess extends EventEmitter {
           }
           this.pending.clear();
           void this.cleanup().then(
-            () => {
+            async () => {
+              try {
+                await this.#printerCacheIo.retire(
+                  signal || code === null ? -1 : code,
+                );
+              } catch {
+                this.#printerCacheIo.unjoined();
+                this.fail('IPC_CLOSE_FAILED');
+                this.retirementFailed = true;
+              }
               if (this.status === 'closing') this.setState('closed');
               done();
             },
             () => {
+              this.#printerCacheIo.unjoined();
               this.fail('CLEANUP_FAILED');
               done();
             },
@@ -1101,8 +1481,9 @@ export class WorkerProcess extends EventEmitter {
       input.on('error', () => this.fail('IPC_WRITE_FAILED'));
       if (this.packetOwner)
         child.stdin.on('error', () => this.fail('IPC_WRITE_FAILED'));
-      // Drain stderr without retaining or forwarding upstream text that may contain future secrets.
-      child.stderr.resume();
+      // Drain stderr with a bounded parser; only documented native-redacted
+      // BRIDGE_LOG records reach the optional host callback.
+      this.readFreeRdpLogs(child.stderr);
       const decoder = new PacketDecoder();
       output.on('data', (chunk: Buffer) => {
         try {
@@ -1114,6 +1495,7 @@ export class WorkerProcess extends EventEmitter {
       output.once('end', () => {
         try {
           decoder.finish();
+          this.#printerCacheIo.end();
         } catch {
           this.fail('IPC_PROTOCOL_ERROR');
         }
@@ -1158,6 +1540,85 @@ export class WorkerProcess extends EventEmitter {
   }
 
   private receive(packet: Packet): void {
+    if (this.#printerCacheIo.receive(packet)) return;
+    if (
+      packet.kind === Kind.HostPortActivity ||
+      packet.kind === Kind.HostPortActivityV2
+    ) {
+      const expected = this.expectedPortActivity;
+      const version = packet.kind === Kind.HostPortActivityV2 ? 2 : 1;
+      if (
+        !expected ||
+        expected.version !== version ||
+        this.portActivitySeen ||
+        this.rdpTerminal ||
+        !['ready', 'closing'].includes(this.status)
+      )
+        throw new WorkerError('IPC_UNEXPECTED_EVENT');
+      const activity = decodeHostPortActivity(packet.payload, version);
+      if (
+        (!expected.serial && activity.serial.opened) ||
+        (!expected.parallel && activity.parallel.opened)
+      )
+        throw new WorkerError('IPC_UNEXPECTED_EVENT');
+      this.portActivitySeen = true;
+      this.emit('host-port-activity', activity);
+      return;
+    }
+    if (packet.kind === Kind.PrinterJobReady) {
+      try {
+        const job = decodePrinterJobReady(packet.payload);
+        if (!this.spoolPrepared || packet.requestId !== 0n)
+          throw new WorkerError('IPC_UNEXPECTED_EVENT');
+        if (this.status === 'closing' || this.rdpTerminal) return;
+        if (this.status !== 'ready' || !this.rdpConnected || !this.peerIdentity)
+          throw new WorkerError('IPC_UNEXPECTED_EVENT');
+        this.emit('printer-job-ready', job);
+      } finally {
+        packet.payload.fill(0);
+      }
+      return;
+    }
+    if (packet.kind === Kind.VerifiedPeer) {
+      try {
+        if (
+          packet.requestId !== 0n ||
+          !this.report?.capabilities.verifiedPeer ||
+          !this.connectionRequested ||
+          !this.peerExpectation ||
+          !['ready', 'closing'].includes(this.status) ||
+          this.peerReportSeen ||
+          this.rdpTerminal ||
+          this.rdpConnected
+        )
+          throw new WorkerError('IPC_UNEXPECTED_EVENT');
+        const peer = decodeVerifiedRdpPeer(packet.payload);
+        if (peer.port !== this.peerExpectation.port)
+          throw new WorkerError('IPC_UNEXPECTED_EVENT');
+        if (peer.untrusted || peer.hostnameMismatch) {
+          const approved = this.approvedPeer;
+          if (
+            !this.peerExpectation.allowPrompt ||
+            !approved ||
+            peer.fingerprint !== approved.fingerprint ||
+            peer.untrusted !== approved.untrusted ||
+            peer.hostnameMismatch !== approved.hostnameMismatch
+          )
+            throw new WorkerError('IPC_UNEXPECTED_EVENT');
+        } else if (this.approvedPeer || this.certificatePrompt)
+          throw new WorkerError('IPC_UNEXPECTED_EVENT');
+        this.peerReportSeen = true;
+        this.approvedPeer = undefined;
+        if (this.status === 'ready') {
+          if (!this.proxiedConnection) this.#peerScopeOwner.accept(peer);
+          this.peerIdentity = peer;
+          this.emit('verified-peer', Object.freeze({ ...peer }));
+        }
+      } finally {
+        packet.payload.fill(0);
+      }
+      return;
+    }
     if (packet.kind === Kind.ClipboardState) {
       const profile = this.clipboardProfile;
       if (
@@ -1275,7 +1736,19 @@ export class WorkerProcess extends EventEmitter {
       this.status === 'closing'
     ) {
       if (packet.kind === Kind.State) {
-        decodeConnectionState(packet.payload);
+        const state = decodeConnectionState(packet.payload);
+        if (['failed', 'closed'].includes(state.state)) {
+          this.#peerScopeOwner.retire();
+          this.rdpTerminal = true;
+          this.peerIdentity = undefined;
+          this.approvedPeer = undefined;
+        }
+        if (
+          state.state === 'connected' &&
+          this.report?.capabilities.verifiedPeer &&
+          !this.peerReportSeen
+        )
+          throw new WorkerError('IPC_UNEXPECTED_EVENT');
         return;
       }
       if (packet.kind === Kind.Certificate) {
@@ -1302,7 +1775,21 @@ export class WorkerProcess extends EventEmitter {
     ) {
       if (packet.kind === Kind.State) {
         const value = decodeConnectionState(packet.payload);
+        if (
+          this.report?.capabilities.verifiedPeer &&
+          ((value.state === 'connected' && !this.peerIdentity) ||
+            (value.state === 'awaiting-user' && this.peerReportSeen))
+        )
+          throw new WorkerError('IPC_UNEXPECTED_EVENT');
         this.rdpConnected = value.state === 'connected';
+        if (this.rdpConnected) this.startHostPrinterResourceSampling();
+        else this.stopHostPrinterResourceSampling();
+        if (['failed', 'closed'].includes(value.state)) {
+          this.#peerScopeOwner.retire();
+          this.rdpTerminal = true;
+          this.peerIdentity = undefined;
+          this.approvedPeer = undefined;
+        }
         if (['failed', 'closed'].includes(value.state)) this.retireClipboard();
         if (['failed', 'closed'].includes(value.state))
           this.displayState = undefined;
@@ -1313,7 +1800,11 @@ export class WorkerProcess extends EventEmitter {
         return;
       }
       if (packet.kind === Kind.Certificate) {
-        if (this.certificatePrompt)
+        if (
+          this.certificatePrompt ||
+          (this.report?.capabilities.verifiedPeer &&
+            (this.peerReportSeen || !this.peerExpectation?.allowPrompt))
+        )
           throw new WorkerError('IPC_UNEXPECTED_EVENT');
         this.certificatePrompt = decodeCertificatePrompt(packet.payload);
         this.emit('certificate', structuredClone(this.certificatePrompt));
@@ -1431,6 +1922,17 @@ export class WorkerProcess extends EventEmitter {
       );
       return;
     }
+    if (
+      pending?.expected === Kind.ConfigureAck &&
+      packet.kind === Kind.Error &&
+      packet.payload.length === 4 &&
+      packet.payload.readUInt32BE(0) === 12
+    ) {
+      clearTimeout(pending.timer);
+      this.pending.delete(packet.requestId);
+      pending.reject(new WorkerError('RDP_SETTING_NOT_IMPLEMENTED'));
+      return;
+    }
     if (!pending || packet.kind !== pending.expected) {
       if (
         packet.kind === Kind.ClipboardResult ||
@@ -1485,6 +1987,43 @@ export class WorkerProcess extends EventEmitter {
     pending.resolve(packet);
   }
 
+  /** One cache write alongside the bounded ordinary-control lane. The callback
+   * is the carrier borrow join; no timeout can prematurely wipe either copy.
+   */
+  private writePrinterCache(packet: Packet): Promise<void> {
+    const input = this.ipcInput;
+    if (
+      !this.child ||
+      !input ||
+      input.destroyed ||
+      !['ready', 'closing'].includes(this.status) ||
+      ![Kind.PrinterCacheSetup, Kind.PrinterCacheCommit].includes(
+        packet.kind,
+      ) ||
+      this.cacheWriteBytes !== 0 ||
+      input.writableLength > this.options.maxWriteBytes
+    )
+      return Promise.reject(new WorkerError('IPC_QUEUE_FULL'));
+    const bytes = encodePacket(packet);
+    this.cacheWriteBytes = bytes.length;
+    return new Promise((resolve, reject) => {
+      let returned = false;
+      const joined = (error?: Error | null) => {
+        if (returned) return;
+        returned = true;
+        this.cacheWriteBytes = 0;
+        bytes.fill(0);
+        if (error) reject(new WorkerError('IPC_WRITE_FAILED'));
+        else resolve();
+      };
+      try {
+        input.write(bytes, joined);
+      } catch {
+        joined(new WorkerError('IPC_WRITE_FAILED'));
+      }
+    });
+  }
+
   private request(
     kind: Kind,
     expected: Kind,
@@ -1504,8 +2043,15 @@ export class WorkerProcess extends EventEmitter {
       return Promise.reject(new WorkerError('IPC_QUEUE_FULL'));
     const requestId = ++this.sequence;
     const bytes = encodePacket({ kind, requestId, payload });
-    if (input.writableLength + bytes.length > this.options.maxWriteBytes) {
-      if (kind === Kind.ClipboardCommand || kind === Kind.FileCommand)
+    if (
+      Math.max(0, input.writableLength - this.cacheWriteBytes) + bytes.length >
+      this.options.maxWriteBytes
+    ) {
+      if (
+        kind === Kind.Secret ||
+        kind === Kind.ClipboardCommand ||
+        kind === Kind.FileCommand
+      )
         bytes.fill(0);
       return Promise.reject(new WorkerError('IPC_QUEUE_FULL'));
     }
@@ -1519,7 +2065,7 @@ export class WorkerProcess extends EventEmitter {
         kind === Kind.Hello ? this.options.startupTimeoutMs : timeoutMs,
       );
       this.pending.set(requestId, { expected, resolve: done, reject, timer });
-      input.write(bytes, (error: Error | null | undefined) => {
+      const written = (error: Error | null | undefined) => {
         if (
           kind === Kind.Secret ||
           kind === Kind.InputText ||
@@ -1530,7 +2076,12 @@ export class WorkerProcess extends EventEmitter {
         )
           bytes.fill(0);
         if (error) this.fail('IPC_WRITE_FAILED');
-      });
+      };
+      try {
+        input.write(bytes, written);
+      } catch {
+        written(new WorkerError('IPC_WRITE_FAILED'));
+      }
     });
   }
 
@@ -2015,7 +2566,18 @@ export class WorkerProcess extends EventEmitter {
   }
 
   /** Experimental RDP core. Media/input support is gated separately. */
-  async connect(value: unknown): Promise<void> {
+  async connect(
+    value: unknown,
+    ports?: {
+      serial?:
+        | import('@freerdp-bridge/protocol').HostSerialDescriptor[]
+        | undefined;
+      parallel?:
+        | import('@freerdp-bridge/protocol').HostParallelDescriptor[]
+        | undefined;
+      audit?: true;
+    },
+  ): Promise<void> {
     if (
       this.status !== 'ready' ||
       this.connectionRequested ||
@@ -2024,7 +2586,51 @@ export class WorkerProcess extends EventEmitter {
       throw new WorkerError('INVALID_STATE');
     if (!this.report?.capabilities.connectCore)
       throw new WorkerError('RDP_NOT_IMPLEMENTED');
+    if (
+      (ports?.serial?.length || ports?.parallel?.length) &&
+      (!this.report.capabilities.hostPorts ||
+        (ports?.parallel?.length && !this.report.capabilities.hostParallel))
+    )
+      throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
     const config = validateSessionConfig(value);
+    if (config.target.serverName !== undefined) {
+      if (!this.report.capabilities.rdpServerName)
+        throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+      if (!validRdpProxyHost(config.target.serverName))
+        throw new WorkerError('INVALID_SESSION_CONFIG');
+    }
+    if (
+      (config.security?.tlsSecurityLevel ?? undefined) !== undefined &&
+      !this.report.capabilities.rdpTlsSecurityLevel
+    )
+      throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+    if (
+      Object.hasOwn(config, 'proxy') &&
+      (!config.proxy ||
+        !this.report.capabilities.rdpProxy ||
+        this.printerPrepareAttempted)
+    )
+      throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+    if (
+      config.proxy &&
+      (!validRdpProxyHost(config.proxy.host) ||
+        !validRdpProxyHost(config.target.host))
+    )
+      throw new WorkerError('INVALID_SESSION_CONFIG');
+    if (
+      config.proxy &&
+      !this.report.capabilities.rdpProxyIpv6 &&
+      (config.proxy.host.includes(':') || config.target.host.includes(':'))
+    )
+      throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+    const proxyAuth =
+      config.proxy &&
+      (config.proxy.username !== undefined ||
+        config.proxy.password !== undefined)
+        ? config.proxy
+        : undefined;
+    if (proxyAuth && !this.report.capabilities.rdpProxyAuth)
+      throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
     try {
       let drives;
       try {
@@ -2059,8 +2665,16 @@ export class WorkerProcess extends EventEmitter {
         this.report.capabilities.audioBuffer200,
         clipboard,
         drives,
+        ports?.serial,
+        ports?.parallel,
+        this.report.capabilities.rdpTlsSecurityLevel === true,
+        this.report.capabilities.rdpServerName === true,
+        this.report.capabilities.freeRdpLogging === true,
       );
       const password = Buffer.from(config.auth.password ?? '', 'utf8');
+      const proxyUsername = Buffer.from(proxyAuth?.username ?? '', 'utf8');
+      const proxyPassword = Buffer.from(proxyAuth?.password ?? '', 'utf8');
+      let secret = password;
       try {
         if (
           password.length > 4096 ||
@@ -2069,12 +2683,59 @@ export class WorkerProcess extends EventEmitter {
             (config.auth.password ?? '')
         )
           throw new WorkerError('INVALID_SESSION_CONFIG');
+        if (proxyAuth) {
+          const utf8 = new TextDecoder('utf-8', { fatal: true });
+          if (
+            !proxyUsername.length ||
+            proxyUsername.length > 255 ||
+            proxyUsername.includes(0) ||
+            !proxyPassword.length ||
+            proxyPassword.length > 255 ||
+            proxyPassword.includes(0) ||
+            utf8.decode(proxyUsername) !== proxyAuth.username ||
+            utf8.decode(proxyPassword) !== proxyAuth.password ||
+            (proxyAuth.type === 'http' && proxyUsername.includes(58))
+          )
+            throw new WorkerError('INVALID_SESSION_CONFIG');
+          secret = Buffer.alloc(
+            4 + password.length + proxyUsername.length + proxyPassword.length,
+          );
+          secret.writeUInt16BE(password.length);
+          secret[2] = proxyUsername.length;
+          secret[3] = proxyPassword.length;
+          password.copy(secret, 4);
+          proxyUsername.copy(secret, 4 + password.length);
+          proxyPassword.copy(
+            secret,
+            4 + password.length + proxyUsername.length,
+          );
+        }
         await this.request(Kind.Configure, Kind.ConfigureAck, payload);
-        await this.request(Kind.Secret, Kind.SecretAck, password);
+        await this.request(Kind.Secret, Kind.SecretAck, secret);
       } finally {
         password.fill(0);
+        proxyUsername.fill(0);
+        proxyPassword.fill(0);
+        secret.fill(0);
       }
+      this.proxiedConnection = Boolean(config.proxy);
+      if (this.report.capabilities.verifiedPeer && !this.proxiedConnection)
+        this.#peerScopeOwner.configure(config);
       this.connectionRequested = true;
+      if (
+        ports?.audit &&
+        this.report.capabilities.hostPortActivity &&
+        (ports.serial?.length || ports.parallel?.length)
+      )
+        this.expectedPortActivity = {
+          version: this.report.capabilities.hostPortActivityV2 ? 2 : 1,
+          serial: Boolean(ports.serial?.length),
+          parallel: Boolean(ports.parallel?.length),
+        };
+      this.peerExpectation = {
+        port: config.target.port ?? 3389,
+        allowPrompt: config.security?.certificatePolicy === 'prompt',
+      };
       this.clipboardProfile = clipboard;
       this.dynamicResolution = config.display?.dynamicResolution === true;
       this.touchEnabled = config.input?.touch === true;
@@ -2097,9 +2758,20 @@ export class WorkerProcess extends EventEmitter {
           : this.audioCodec === 'pcm'
             ? new PcmSource()
             : undefined;
-      await this.request(Kind.Connect, Kind.ConnectAck);
+      await this.request(
+        this.expectedPortActivity?.version === 2
+          ? Kind.ConnectWithPortAuditV2
+          : this.expectedPortActivity
+            ? Kind.ConnectWithPortAudit
+            : Kind.Connect,
+        Kind.ConnectAck,
+      );
     } finally {
       delete config.auth.password;
+      if (proxyAuth) {
+        delete proxyAuth.username;
+        delete proxyAuth.password;
+      }
     }
   }
 
@@ -2115,6 +2787,7 @@ export class WorkerProcess extends EventEmitter {
     )
       throw new WorkerError('CERTIFICATE_PROMPT_STALE');
     const payload = encodeCertificateDecision(prompt, accept);
+    this.approvedPeer = accept ? { ...this.certificatePrompt } : undefined;
     this.certificatePrompt = undefined;
     await this.request(
       Kind.CertificateDecision,
@@ -2125,6 +2798,13 @@ export class WorkerProcess extends EventEmitter {
 
   terminate(): void {
     this.fail('WORKER_TERMINATED');
+  }
+
+  /** Host-only TLS observation of this owned active connection, never a browser trust grant. */
+  get verifiedPeer(): VerifiedRdpPeer | undefined {
+    return this.status === 'ready' && !this.rdpTerminal && this.peerIdentity
+      ? Object.freeze({ ...this.peerIdentity })
+      : undefined;
   }
 
   close(): Promise<void> {
@@ -2151,6 +2831,20 @@ export class WorkerProcess extends EventEmitter {
         this.options.shutdownTimeoutMs,
       );
       try {
+        if (this.printerPrepared) {
+          const reply = await this.request(
+            Kind.PrinterCacheDrain,
+            Kind.PrinterCacheDrainResult,
+          );
+          try {
+            const result = decodeHostPrinterCacheReceipt(reply.payload);
+            if (result.status !== 0 || result.revision !== 0n)
+              throw new WorkerError('IPC_UNEXPECTED_REPLY');
+          } finally {
+            reply.payload.fill(0);
+          }
+          await this.#printerCacheIo.drain();
+        }
         await this.request(Kind.Shutdown, Kind.ShutdownAck);
         this.child?.stdin.end();
       } catch {
@@ -2311,6 +3005,13 @@ function connectionPayload(
   drives:
     | import('@freerdp-bridge/protocol').ManagedDriveDescriptor[]
     | undefined,
+  serial: import('@freerdp-bridge/protocol').HostSerialDescriptor[] | undefined,
+  parallel:
+    | import('@freerdp-bridge/protocol').HostParallelDescriptor[]
+    | undefined,
+  tlsSecurityLevel: boolean,
+  serverName: boolean,
+  freeRdpLogging: boolean,
 ): Buffer {
   const allowed = (value: object | undefined, names: string[]) => {
     if (value && Object.keys(value).some((key) => !names.includes(key)))
@@ -2327,8 +3028,35 @@ function connectionPayload(
     'media',
     'clipboard',
     'redirection',
+    'proxy',
+    'diagnostics',
   ]);
-  allowed(config.target, ['host', 'port', 'preferIPv6', 'forceIpVersion']);
+  let diagnostics: ConnectionSettings['diagnostics'];
+  if (config.diagnostics !== undefined) {
+    allowed(config.diagnostics, ['freeRdpLogLevel', 'freeRdpLogFilters']);
+    const level = config.diagnostics.freeRdpLogLevel;
+    const filters = config.diagnostics.freeRdpLogFilters;
+    const effective =
+      level !== undefined || (filters !== undefined && filters.length > 0);
+    if (effective && !freeRdpLogging)
+      throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+    if (effective)
+      diagnostics = {
+        ...(level !== undefined ? { freeRdpLogLevel: level } : {}),
+        ...(filters !== undefined && filters.length > 0
+          ? { freeRdpLogFilters: [...filters] }
+          : {}),
+      };
+  }
+  allowed(config.target, [
+    'host',
+    'port',
+    'preferIPv6',
+    'forceIpVersion',
+    'serverName',
+  ]);
+  if (config.target.serverName !== undefined && !serverName)
+    throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
   const ipSelected =
     config.target.preferIPv6 !== undefined ||
     config.target.forceIpVersion !== undefined;
@@ -2344,7 +3072,17 @@ function connectionPayload(
       }
     : undefined;
   allowed(config.auth, ['username', 'domain', 'password', 'mode']);
-  allowed(config.security, ['protocol', 'certificatePolicy', 'minimumTls']);
+  allowed(config.security, [
+    'protocol',
+    'certificatePolicy',
+    'minimumTls',
+    'tlsSecurityLevel',
+  ]);
+  if (
+    (config.security?.tlsSecurityLevel ?? undefined) !== undefined &&
+    !tlsSecurityLevel
+  )
+    throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
   allowed(config.display, [
     'width',
     'height',
@@ -2415,6 +3153,25 @@ function connectionPayload(
     throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
   return encodeConnectionSettings({
     host: config.target.host,
+    ...(config.target.serverName !== undefined
+      ? { serverName: config.target.serverName }
+      : {}),
+    ...(config.security?.tlsSecurityLevel != null
+      ? { tlsSecurityLevel: config.security.tlsSecurityLevel }
+      : {}),
+    ...(config.proxy
+      ? {
+          proxy: {
+            type: config.proxy.type,
+            host: config.proxy.host,
+            port: config.proxy.port,
+            ...(config.proxy.username !== undefined ||
+            config.proxy.password !== undefined
+              ? { auth: true as const }
+              : {}),
+          },
+        }
+      : {}),
     port: config.target.port ?? 3389,
     username: config.auth.username ?? '',
     domain: config.auth.domain ?? '',
@@ -2445,6 +3202,9 @@ function connectionPayload(
     ...(performance ? { performance } : {}),
     ...(ip ? { ip } : {}),
     ...(drives ? { drives } : {}),
+    ...(serial?.length ? { serial } : {}),
+    ...(parallel?.length ? { parallel } : {}),
+    ...(diagnostics ? { diagnostics } : {}),
   });
 }
 

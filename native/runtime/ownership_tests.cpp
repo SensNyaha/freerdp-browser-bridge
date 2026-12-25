@@ -38,6 +38,12 @@ struct Directory {
     stream.close();
     if (!stream)
       throw RuntimeOwnershipError();
+#ifndef _WIN32
+    // Model the production Node marker's explicit 0600 mode independently of
+    // the invoking shell's umask (RED OS SSH defaults to group-writable 0002).
+    if (::chmod((path / ".rdp-worker-owned").c_str(), 0600) != 0)
+      throw RuntimeOwnershipError();
+#endif
   }
   ~Directory() {
     // Only this fixture's freshly created, known objects; never recursive deletion.
@@ -135,6 +141,21 @@ TEST_CASE("Runtime lease refuses an inherited unprotected Windows directory ACL"
 }
 #endif
 #ifdef __linux__
+TEST_CASE("Runtime lease refuses group or world writable markers and can reacquire after repair") {
+  Directory directory;
+  const auto marker = directory.path / ".rdp-worker-owned";
+  for (const mode_t mode : {0664, 0602}) {
+    REQUIRE(::chmod(marker.c_str(), mode) == 0);
+    CHECK_THROWS_AS(RuntimeLease{directory.path}, RuntimeOwnershipError);
+    struct stat info {};
+    REQUIRE(::stat(marker.c_str(), &info) == 0);
+    CHECK((info.st_mode & 0777) == mode);
+    CHECK(info.st_size == 10);
+    REQUIRE(::chmod(marker.c_str(), 0600) == 0);
+    CHECK_NOTHROW(RuntimeLease{directory.path});
+  }
+}
+
 TEST_CASE("Runtime lease refuses writable directories and marker symlinks without following") {
   Directory directory;
   REQUIRE(::chmod(directory.path.c_str(), 0770) == 0);

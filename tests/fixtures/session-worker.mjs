@@ -30,6 +30,10 @@ export class FakeSessionWorker extends EventEmitter {
     this.on('touch', listener);
     return () => this.off('touch', listener);
   }
+  onHostPrinterResources(listener) {
+    this.on('host-printer-resources', listener);
+    return () => this.off('host-printer-resources', listener);
+  }
   async start(config, signal) {
     this.started++;
     this.received = config;

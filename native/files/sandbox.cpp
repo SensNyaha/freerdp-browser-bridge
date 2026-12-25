@@ -69,7 +69,9 @@ std::string staged_path(NativeFileId id) {
     path.push_back(hex[(id >> (shift - 4)) & 15U]);
   return path;
 }
+enum class SpoolState { none, draft, sealed };
 struct Record {
+  SpoolState spool = SpoolState::none;
   NativeFileId id, parent;
   EntryKind kind;
   std::string name, path;
@@ -268,7 +270,7 @@ struct SandboxState {
                        bool publishing, std::uint8_t preserve = 0) {
     if (retired) return {StoreStatus::retired};
     auto *entry = find(id);
-    if (!entry || entry->staged != publishing || !directory(parent)) return {StoreStatus::missing};
+    if (!entry || entry->spool != SpoolState::none || entry->staged != publishing || !directory(parent)) return {StoreStatus::missing};
     if (entry->basic.attributes & file_readonly) return {StoreStatus::denied};
     if (entry->views) return {StoreStatus::busy};
     if (!valid_name(name)) return {StoreStatus::invalid};
@@ -382,6 +384,32 @@ EntryResult Sandbox::begin_upload(NativeFileId parent, std::string_view name) {
   if (!state_) return {};
   std::lock_guard lock(state_->mutex);return state_->create(parent, name, EntryKind::file, true);
 }
+EntryResult Sandbox::begin_spool() {
+  if (!state_) return {};
+  std::lock_guard lock(state_->mutex);
+  auto created = state_->create(0, "job.prn", EntryKind::file, true);
+  if (created.status == StoreStatus::ok) state_->find(created.info.id)->spool = SpoolState::draft;
+  return created;
+}
+StoreStatus Sandbox::seal_spool(NativeFileId id, std::uint64_t size) {
+  if (!state_) return StoreStatus::invalid;
+  std::lock_guard lock(state_->mutex);
+  if (state_->retired) return StoreStatus::retired;
+  auto *entry = state_->find(id);
+  if (!entry || entry->spool != SpoolState::draft) return StoreStatus::missing;
+  if (entry->views) return StoreStatus::busy;
+  if (entry->bytes != size) return StoreStatus::invalid;
+  const auto status = state_->verify(*entry);
+  if (status == StoreStatus::ok) entry->spool = SpoolState::sealed;
+  return status;
+}
+StoreStatus Sandbox::abort_spool(NativeFileId id) {
+  if (!state_) return StoreStatus::invalid;
+  std::lock_guard lock(state_->mutex);
+  if (state_->retired) return StoreStatus::retired;
+  const auto *entry = state_->find(id);
+  return entry && entry->spool == SpoolState::draft ? state_->erase(id) : StoreStatus::missing;
+}
 EntryResult Sandbox::publish_upload(NativeFileId id, bool replace) {
   if (!state_) return {};
   std::lock_guard lock(state_->mutex);
@@ -426,6 +454,8 @@ StoreStatus Sandbox::rename(NativeFileId id, NativeFileId parent, std::string_vi
 StoreStatus Sandbox::remove(NativeFileId id) {
   if (!state_) return StoreStatus::invalid;
   std::lock_guard lock(state_->mutex);
+  const auto *entry = state_->find(id);
+  if (entry && entry->spool != SpoolState::none) return StoreStatus::missing;
   return state_->retired ? StoreStatus::retired : state_->erase(id);
 }
 void Sandbox::retire() {
@@ -461,7 +491,8 @@ StoreStatus Sandbox::cleanup() {
 namespace {
 struct RawView { StoreStatus status; File file; };
 RawView open_view(const std::shared_ptr<SandboxState> &state, NativeFileId id, RootAccess access, bool upload,
-                  bool pin = false, std::optional<NativeFileId> scope_root = {}) {
+                  bool pin = false, std::optional<NativeFileId> scope_root = {},
+                  SpoolState spool = SpoolState::none) {
   if (!state || (access != RootAccess::read_only && access != RootAccess::read_write))
     return {StoreStatus::invalid, {}};
   std::lock_guard lock(state->mutex);
@@ -471,7 +502,7 @@ RawView open_view(const std::shared_ptr<SandboxState> &state, NativeFileId id, R
     if (admitted != StoreStatus::ok) return {admitted, {}};
   }
   auto *entry = state->find(id);
-  if (!entry || entry->staged != upload || entry->kind != EntryKind::file || entry->uncertain)
+  if (!entry || entry->spool != spool || entry->staged != upload || entry->kind != EntryKind::file || entry->uncertain)
     return {StoreStatus::missing, {}};
   if (access == RootAccess::read_write && (entry->basic.attributes & file_readonly))
     return {StoreStatus::denied, {}};
@@ -490,6 +521,16 @@ RawView open_view(const std::shared_ptr<SandboxState> &state, NativeFileId id, R
 ViewResult Sandbox::open(NativeFileId id, RootAccess access) {
   auto opened = open_view(state_, id, access, false);
   return {opened.status, opened.status == StoreStatus::ok ? FileView(state_, id, std::move(opened.file), access) : FileView{}};
+}
+ViewResult Sandbox::open_spool_writer(NativeFileId id) {
+  auto opened = open_view(state_, id, RootAccess::read_write, true, false, {}, SpoolState::draft);
+  return {opened.status, opened.status == StoreStatus::ok ?
+                            FileView(state_, id, std::move(opened.file), RootAccess::read_write) : FileView{}};
+}
+ViewResult Sandbox::open_spool(NativeFileId id) {
+  auto opened = open_view(state_, id, RootAccess::read_only, true, true, {}, SpoolState::sealed);
+  return {opened.status, opened.status == StoreStatus::ok ?
+                            FileView(state_, id, std::move(opened.file), RootAccess::read_only, true) : FileView{}};
 }
 ViewResult Sandbox::open_upload(NativeFileId id) {
   auto opened = open_view(state_, id, RootAccess::read_write, true);

@@ -4,6 +4,7 @@
 #include "audio_reset.hpp"
 #include "cursor.hpp"
 #include "files.hpp"
+#include "host_printers.hpp"
 #include "device_inventory.hpp"
 #include "microphone.hpp"
 #include "opus_audio.hpp"
@@ -26,6 +27,7 @@ bool is_control(Kind kind) noexcept {
   case Kind::connect_ack:
   case Kind::state:
   case Kind::certificate:
+  case Kind::verified_peer:
   case Kind::certificate_decision_ack:
   case Kind::input_ack:
   case Kind::pipeline_stats_ack:
@@ -37,6 +39,14 @@ bool is_control(Kind kind) noexcept {
   case Kind::microphone_result:
   case Kind::microphone_state:
   case Kind::microphone_reset_result:
+  case Kind::printer_cache_prepare_result:
+  case Kind::printer_cache_setup_result:
+  case Kind::printer_cache_fence:
+  case Kind::printer_cache_drain_result:
+  case Kind::printer_job_ready:
+  case Kind::host_port_activity:
+  case Kind::host_port_activity_v2:
+  case Kind::printer_resource_snapshot:
     return true;
   default:
     return false;
@@ -92,6 +102,13 @@ EnqueueStatus OutputQueue::push(Kind kind, std::uint64_t request_id,
     return EnqueueStatus::invalid;
   try {
     validate_header({kind, request_id, static_cast<std::uint32_t>(bytes.size())});
+    if (kind == Kind::printer_job_ready &&
+        (read_be(bytes.first(4)) != 65536 || !read_be(bytes.subspan(4, 4)) ||
+         read_be(bytes.subspan(4, 4)) > 64 || !read_be(bytes.subspan(8, 8)) ||
+         read_be(bytes.subspan(16, 8)) > printers::maximum_job_bytes))
+      return EnqueueStatus::invalid;
+    if (kind == Kind::printer_resource_snapshot)
+      (void)printers::decode_resource_snapshot(bytes);
     if (kind == Kind::audio_reset_result)
       (void)audio::decode_reset_result(bytes);
     if (kind == Kind::microphone_result)
@@ -108,7 +125,13 @@ EnqueueStatus OutputQueue::push(Kind kind, std::uint64_t request_id,
       if (request_id)
         return EnqueueStatus::invalid;
     }
-    if (is_control(kind)) {
+    if (kind == Kind::printer_cache_event) {
+      if (::bridge::printers::rdpdr::parse_cache_event(bytes).status != ::bridge::printers::rdpdr::CacheParseStatus::ok)
+        return EnqueueStatus::invalid;
+      if (cache_count_ == cache_capacity) return EnqueueStatus::full;
+      cache_[(cache_head_ + cache_count_) % cache_capacity] = Packet{kind, request_id, {bytes.begin(), bytes.end()}};
+      ++cache_count_;
+    } else if (is_control(kind)) {
       if (count_ == control_capacity)
         return EnqueueStatus::full;
       Packet packet{kind, request_id, {bytes.begin(), bytes.end()}};
@@ -228,13 +251,21 @@ EnqueueStatus OutputQueue::push(Kind kind, std::uint64_t request_id,
 }
 std::optional<Packet> OutputQueue::take() {
   std::optional<Packet> result;
-  if (count_) {
+  // A final cache fence must never overtake events in the separate lane.
+  if (count_ && !(cache_count_ && control_[head_]->kind == Kind::printer_cache_fence)) {
     result = std::move(control_[head_]);
     control_[head_].reset();
     head_ = (head_ + 1) % control_capacity;
     --count_;
+  } else if (clipboard_state_) {
+    result = std::move(clipboard_state_);clipboard_state_.reset();
+  } else if (audio_config_) {
+    result = std::move(audio_config_);audio_config_.reset();
+  } else if (cache_count_) {
+    result = std::move(cache_[cache_head_]);cache_[cache_head_].reset();
+    cache_head_ = (cache_head_ + 1) % cache_capacity;--cache_count_;
   } else {
-    for (auto *slot : {&clipboard_state_, &audio_config_, &audio_pcm_, &clipboard_result_,
+    for (auto *slot : {&audio_pcm_, &clipboard_result_,
                        &file_result_, &cursor_shape_, &cursor_meta_, &video_}) {
       if (*slot) {
         result = std::move(*slot);
@@ -259,6 +290,14 @@ void OutputQueue::discard_all() noexcept {
   for (auto &slot : control_)
     slot.reset();
   head_ = count_ = 0;
+  for (auto &slot : cache_) {
+    if (slot) {
+      volatile std::uint8_t *data = slot->payload.data();
+      for (std::size_t n = 0; n < slot->payload.size(); ++n) data[n] = 0;
+    }
+    slot.reset();
+  }
+  cache_head_ = cache_count_ = 0;
   cursor_shape_.reset();
   cursor_meta_.reset();
   video_.reset();
@@ -282,6 +321,7 @@ void OutputQueue::refresh() noexcept {
   };
   for (const auto &slot : control_)
     add(slot);
+  for (const auto &slot : cache_) add(slot);
   for (const auto *slot : {&clipboard_state_, &audio_config_, &audio_pcm_, &clipboard_result_,
                            &file_result_, &cursor_shape_, &cursor_meta_, &video_})
     add(*slot);

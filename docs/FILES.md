@@ -376,6 +376,81 @@ IO itself remains subject to the existing native operation/retirement deadline.
 There is no pathname reopen, recursive/child deletion, HTTP transfer retry,
 quota refund before success or timeout extension.
 
+The bounded completion window can still surface a transient `FILE_NOT_EMPTY`
+to an HTTP caller. A later full Windows workspace run records one such Fastify
+directory DELETE refusal immediately after a successful child DELETE: 1368
+passes, 84 skips, one failure. The unchanged isolated five-adapter repeat and
+full workspace repeat pass (1369 passes / 84 skips). The first failure is
+retained; its exact mechanism was not captured. The completion bounds and the
+remaining recurrence investigation are separate from printer metadata tests.
+
+Two subsequent full Windows checks of the inactive Winspool candidate each
+finish with **1396 passes, 110 skips and two failures**. The first leaves a
+runtime after the HTTP validation/empty-file download case and after a
+parent-only hard kill. The second leaves a runtime after the Fastify streaming
+case; its other failure is an Opus test's **3000-ms local-page navigation
+timeout before decoding**. Both retained HTTP roots contain an empty `.data`
+directory and ownership metadata. Read-only inspection finds their owner
+endpoints absent and accepts `ManagedFilesRecovery::prepare`; it does not apply
+recovery or change ACLs. The original OS refusal is not captured, so these
+retentions are not identified as the earlier error 145.
+
+The two initially failed cases and the navigation case pass individually
+without source changes. A separate diagnostic copy of `SafeRoot` passes
+**1000 local FileService cycles** covering zero-byte download ownership, nested
+committed files, unfinished uploads and empty stores. This does not reproduce
+the full worker/Node teardown and does not resolve the original failures.
+Both full reports remain failed evidence; assertions and cleanup/operation
+bounds are unchanged. Complete workspace acceptance remains open.
+
+A subsequent diagnostic worker/helper cohort reproduces the HTTP validation
+case: **2 passes / 1 failure**. Its recovery helper refuses the fixture's
+parent-root ownership/ACL check before reaching managed-file removal. The
+ordinary Windows `mkdtemp` parent did not establish the private recovery
+boundary; only the explicit crash test previously opted into that setup.
+The positive HTTP fixture now creates every Windows parent with the existing
+`rdp-runtime-directory` helper, matching `runtime-ownership.mjs`. Production
+ownership checks, deletion logic, deadlines and empty-root assertions are
+unchanged. The three focused cases pass **30/30 diagnostic repetitions** and
+the original bundled binaries pass **19 tests / 1 explicit skip** across both
+HTTP files and runtime-recovery files. This fixture correction does not explain
+the original parent-only EOF cleanup refusal or accept the full workspace.
+Another **30/30 diagnostic parent-only EOF repetitions** pass without recording
+a new native refusal; the original failure remains unreproduced.
+The following frozen full workspace run passes these cleanup cases, Opus and
+all 30 Winspool process controls: **1398 passes / 110 skips / 1 failure**.
+Its sole failure is the separate public-MSI downloader unit's immediate empty
+directory assertion, which observes a `.MSI.tmp` entry. That source downloader
+does not create a `.tmp` path; the entry's origin is not captured. Its failure
+is retained rather than counted as a successful full workspace gate. The
+private-root fixture correction is verified in its affected scope.
+
+The next frozen Windows workspace run, including the inactive printer IRP
+codec, passes **1399 tests / 110 explicit skips, zero failures/cancellations**.
+All 1519 source inputs are unchanged before/after the run; cleanup, Opus,
+Winspool and the unchanged MSI downloader unit pass. The earlier `.MSI.tmp`
+origin and unreproduced EOF refusal remain unexplained; this successful run
+does not assign a cause or change cleanup policy. Its evidence index is
+`build/current-validation/printer-rdpdr-wire-evidence.json`.
+
+The later inactive printer input-lease workspace run retains another failure
+of that MSI fixture. A metadata-only observer captures a `.MSI.tmp` name in
+`readdir` while immediate `lstat` returns `ENOENT`; the next observation after
+1 ms is empty. Other repetitions also capture `ENOTEMPTY` from final `rmdir`
+and a briefly accessible temporary name. The creator remains unidentified.
+These observations do not establish an antivirus or downloader defect.
+
+The fixture now checks entry existence and allows at most 20 observations,
+with 5 ms between them, for the directory to become empty. Final nonrecursive
+`rmdir` uses the same attempt bound and retries only `ENOTEMPTY`. Existing
+foreign entries must disappear independently or the test fails; none are
+deleted. A persistent foreign-file control verifies refusal and intact bytes;
+other controls cover a stale directory snapshot and exhausted deletion retries.
+The production downloader, hash/length/redirect checks and exclusive-file
+protection are unchanged. Local diagnostics are retained under
+`build/current-validation/msi-entry-observation-*`; they are fixture evidence,
+not actual MSI installation or printer acceptance.
+
 The shared-delete regression passes **22 assertions / 1 case**; pure controls
 for visible/unknown children, failure classes, files and exhausted attempt/time
 bounds pass **67 / 3**. The original 80 Fastify sequences and five server

@@ -1,6 +1,9 @@
 import { EventEmitter } from 'node:events';
+import { validRdpProxyHost } from '@freerdp-bridge/protocol';
 import { selectManagedDrives } from './drive-selection.js';
+import { hostPortsSelection } from './host-ports.js';
 import type { CursorState } from '@freerdp-bridge/protocol';
+import type { PortActivity } from '@freerdp-bridge/protocol';
 import {
   WorkerProcess,
   WorkerError,
@@ -9,12 +12,15 @@ import {
   type ClipboardHtmlReadResult,
   type ClipboardImageReadResult,
   type NativeFileCommand,
+  type FreeRdpLogEntry,
 } from './index.js';
 import {
   SessionError,
   type SessionErrorCode,
   type SessionWorker,
   type SessionWorkerLimits,
+  type NativePrintJob,
+  type HostPrinterCacheBinding,
 } from './session-manager.js';
 import type { SessionCreate } from '@freerdp-bridge/config';
 import type { SessionAudioEvent } from './session-audio.js';
@@ -23,6 +29,8 @@ import {
   type ManagedFilesPolicy,
 } from './managed-files.js';
 import type { FileRecord } from '@freerdp-bridge/protocol';
+import type { BoundPrinterCacheSession } from './printer-cache-io.js';
+import type { HostPrinterResourceDiagnostics } from './host-printers.js';
 import {
   CLIPBOARD_MAX_TEXT_BYTES,
   CLIPBOARD_METADATA_BYTES,
@@ -33,6 +41,7 @@ import {
 import type {
   CertificatePrompt,
   NativeConnectionState,
+  VerifiedRdpPeer,
   SessionState,
   CapturedFrame,
   CaptureOptions,
@@ -53,6 +62,32 @@ import type {
   ClipboardHtmlItem,
   ClipboardImageItem,
 } from '@freerdp-bridge/protocol';
+
+/** Host printer/port selections belong to private IPC paths, never RDP config. */
+function workerConnectionConfig(
+  config: SessionCreate,
+  hostPrinterCacheBound: boolean,
+  hostPortsBound: boolean,
+): SessionCreate {
+  const redirection = config.redirection;
+  const stripPrinters =
+    hostPrinterCacheBound && redirection?.printers !== undefined;
+  const stripPorts =
+    hostPortsBound &&
+    (redirection?.serial !== undefined || redirection?.parallel !== undefined);
+  if (!stripPrinters && !stripPorts) return config;
+  const { printers, serial, parallel, ...kept } = redirection ?? {};
+  const next = {
+    ...kept,
+    ...(stripPrinters || printers === undefined ? {} : { printers }),
+    ...(stripPorts || serial === undefined ? {} : { serial }),
+    ...(stripPorts || parallel === undefined ? {} : { parallel }),
+  };
+  const workerConfig: SessionCreate = { ...config };
+  if (Object.keys(next).length) workerConfig.redirection = next;
+  else delete workerConfig.redirection;
+  return workerConfig;
+}
 
 /** Map the small, documented FreeRDP ERRINFO subset to stable public failures. */
 export function classifyNativeConnectionFailure(
@@ -152,9 +187,27 @@ export class NativeSessionWorker implements SessionWorker {
   private readonly events = new EventEmitter();
   private startup: Promise<void> | undefined;
   private closing = false;
+  private hostPrinterBinding: HostPrinterCacheBinding | undefined;
+  private hostPortsBinding:
+    | {
+        serial: readonly import('./host-ports.js').SelectedHostSerial[];
+        parallel: readonly import('./host-ports.js').SelectedHostParallel[];
+        activity?: (summary: {
+          serial: PortActivity;
+          parallel: PortActivity;
+        }) => void;
+      }
+    | undefined;
+  private hostPrinterCacheSession: BoundPrinterCacheSession | undefined;
+  private hostPrinterPeerListener:
+    | ((peer: VerifiedRdpPeer) => void)
+    | undefined;
   /** Host-side child identity for lifecycle/resource probes; not a liveness guarantee. */
   get pid(): number | undefined {
     return this.worker.pid;
+  }
+  get certificateValidity(): boolean {
+    return this.worker.build?.capabilities.certificateValidity === true;
   }
   constructor(
     options: WorkerOptions,
@@ -235,6 +288,24 @@ export class NativeSessionWorker implements SessionWorker {
     this.worker.on('clipboard', (state: ClipboardState) => {
       if (!this.closing) this.events.emit('clipboard', state);
     });
+    this.worker.on('printer-job-ready', (job: NativePrintJob) => {
+      if (!this.closing && this.hostPrinterBinding?.spool)
+        this.events.emit('printer-job-ready', job);
+    });
+    this.worker.on(
+      'host-printer-resources',
+      (value: HostPrinterResourceDiagnostics) => {
+        if (!this.closing) this.events.emit('host-printer-resources', value);
+      },
+    );
+    this.worker.on('free-rdp-log', (entry: FreeRdpLogEntry) => {
+      if (this.closing) return;
+      try {
+        this.events.emit('free-rdp-log', entry);
+      } catch {
+        /* A host log sink failure never changes session state. */
+      }
+    });
     this.worker.on('failure', (error: unknown) => {
       const code =
         error instanceof WorkerError &&
@@ -250,6 +321,54 @@ export class NativeSessionWorker implements SessionWorker {
   protected createWorkerProcess(options: WorkerOptions): WorkerProcess {
     return new WorkerProcess(options);
   }
+  bindHostPrinterCache(binding: HostPrinterCacheBinding): void {
+    if (
+      this.startup ||
+      this.closing ||
+      this.hostPrinterBinding ||
+      !binding ||
+      typeof binding.attach !== 'function'
+    )
+      throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+    this.hostPrinterBinding = binding;
+    const listener = () => {
+      if (this.closing) return;
+      try {
+        if (this.hostPrinterCacheSession)
+          throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+        const session = binding.attach(this.worker);
+        this.hostPrinterCacheSession = session;
+        void session.ready.catch(() => this.worker.terminate());
+      } catch {
+        this.worker.terminate();
+      }
+    };
+    this.hostPrinterPeerListener = listener;
+    this.worker.on('verified-peer', listener);
+  }
+  bindHostPorts(binding: {
+    serial: readonly import('./host-ports.js').SelectedHostSerial[];
+    parallel: readonly import('./host-ports.js').SelectedHostParallel[];
+    activity?: (summary: {
+      serial: PortActivity;
+      parallel: PortActivity;
+    }) => void;
+  }): void {
+    if (
+      this.startup ||
+      this.closing ||
+      this.hostPortsBinding ||
+      !binding ||
+      !Object.isFrozen(binding) ||
+      !Array.isArray(binding.serial) ||
+      !Array.isArray(binding.parallel) ||
+      (!binding.serial.length && !binding.parallel.length)
+    )
+      throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+    this.hostPortsBinding = binding;
+    if (binding.activity)
+      this.worker.once('host-port-activity', binding.activity);
+  }
   start(config: SessionCreate, signal: AbortSignal): Promise<void> {
     if (this.startup || this.closing)
       return Promise.reject(new SessionError('WORKER_START_FAILED'));
@@ -263,7 +382,26 @@ export class NativeSessionWorker implements SessionWorker {
     const abort = () => this.worker.terminate();
     try {
       if (signal.aborted) throw new SessionError('WORKER_START_FAILED');
+      // Preserve the explicit unsupported-route refusal before starting the
+      // child or initializing any session resources. Never route directly.
+      if (
+        Object.hasOwn(config, 'gateway') ||
+        (Object.hasOwn(config, 'proxy') &&
+          (!config.proxy || this.hostPrinterBinding))
+      )
+        throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+      if (
+        config.proxy &&
+        (!validRdpProxyHost(config.proxy.host) ||
+          !validRdpProxyHost(config.target.host))
+      )
+        throw new SessionError('INVALID_SESSION_CONFIG');
       const clipboard = config.clipboard;
+      const connectionConfig = workerConnectionConfig(
+        config,
+        this.hostPrinterBinding !== undefined,
+        this.hostPortsBinding !== undefined,
+      );
       const selectedClipboard = clipboard && clipboard.mode !== 'off';
       if (
         selectedClipboard &&
@@ -282,9 +420,25 @@ export class NativeSessionWorker implements SessionWorker {
         throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
       signal.addEventListener('abort', abort, { once: true });
       const build = await this.worker.start();
+      if (config.proxy && !build.capabilities.rdpProxy)
+        throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+      if (
+        config.proxy &&
+        !build.capabilities.rdpProxyAuth &&
+        (config.proxy.username !== undefined ||
+          config.proxy.password !== undefined)
+      )
+        throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+      if (
+        this.hostPortsBinding &&
+        (!build.capabilities.hostPorts ||
+          (this.hostPortsBinding.parallel.length &&
+            !build.capabilities.hostParallel))
+      )
+        throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
       let drives;
       try {
-        drives = selectManagedDrives(config);
+        drives = selectManagedDrives(connectionConfig);
       } catch {
         throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
       }
@@ -337,7 +491,21 @@ export class NativeSessionWorker implements SessionWorker {
         throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
       if (signal.aborted || this.closing)
         throw new SessionError('WORKER_START_FAILED');
-      await this.worker.connect(config);
+      if (this.hostPrinterBinding)
+        await this.worker.nativePreparePrinterCache(
+          undefined,
+          this.hostPrinterBinding.spool === true,
+        );
+      await this.worker.connect(
+        connectionConfig,
+        this.hostPortsBinding && {
+          ...hostPortsSelection(
+            this.hostPortsBinding.serial,
+            this.hostPortsBinding.parallel,
+          ),
+          ...(this.hostPortsBinding.activity ? { audit: true as const } : {}),
+        },
+      );
     } catch (error) {
       if (error instanceof SessionError) throw error;
       if (
@@ -368,6 +536,10 @@ export class NativeSessionWorker implements SessionWorker {
     )
       await this.worker.sendInput({ type: 'reset' }).catch(() => {});
     await this.worker.close();
+    await this.hostPrinterCacheSession?.settled.catch(() => false);
+    if (this.hostPrinterPeerListener)
+      this.worker.off('verified-peer', this.hostPrinterPeerListener);
+    this.hostPrinterPeerListener = undefined;
   }
   fileCommand(command: NativeFileCommand): Promise<FileRecord> {
     if (!this.filesPolicy || this.closing)
@@ -379,6 +551,10 @@ export class NativeSessionWorker implements SessionWorker {
     this.worker.terminate();
     await this.startup?.catch(() => {});
     await this.worker.close();
+    await this.hostPrinterCacheSession?.settled.catch(() => false);
+    if (this.hostPrinterPeerListener)
+      this.worker.off('verified-peer', this.hostPrinterPeerListener);
+    this.hostPrinterPeerListener = undefined;
   }
   onState(listener: (state: SessionState) => void): () => void {
     this.events.on('state', listener);
@@ -509,6 +685,26 @@ export class NativeSessionWorker implements SessionWorker {
     this.events.on('touch', listener);
     return () => {
       this.events.off('touch', listener);
+    };
+  }
+  onPrinterJob(listener: (job: NativePrintJob) => void): () => void {
+    this.events.on('printer-job-ready', listener);
+    return () => {
+      this.events.off('printer-job-ready', listener);
+    };
+  }
+  onHostPrinterResources(
+    listener: (diagnostics: HostPrinterResourceDiagnostics) => void,
+  ): () => void {
+    this.events.on('host-printer-resources', listener);
+    return () => {
+      this.events.off('host-printer-resources', listener);
+    };
+  }
+  onFreeRdpLog(listener: (entry: FreeRdpLogEntry) => void): () => void {
+    this.events.on('free-rdp-log', listener);
+    return () => {
+      this.events.off('free-rdp-log', listener);
     };
   }
   async resizeDisplay(

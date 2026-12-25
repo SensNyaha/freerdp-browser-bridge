@@ -1,10 +1,42 @@
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#endif
 #include "connection_config.hpp"
 #include "../compat/span.hpp"
 #include <algorithm>
+#include <array>
 #include "../files/drive_descriptor.hpp"
 
 namespace bridge::ipc {
 namespace {
+bool valid_free_rdp_log_filter(std::string_view filter) noexcept {
+  if (filter.size() < 3 || filter.size() > 256) return false;
+  const auto colon = filter.find(':');
+  if (colon == std::string_view::npos || colon == 0 || colon + 1 == filter.size() ||
+      filter.find(':', colon + 1) != std::string_view::npos)
+    return false;
+  const auto level = filter.substr(colon + 1);
+  if (level != "OFF" && level != "FATAL" && level != "ERROR" && level != "WARN" &&
+      level != "INFO" && level != "DEBUG" && level != "TRACE")
+    return false;
+  const auto name = filter.substr(0, colon);
+  bool componentStart = true;
+  for (const auto c : name) {
+    if (c == '.') {
+      if (componentStart) return false;
+      componentStart = true;
+      continue;
+    }
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+          c == '_' || c == '-' || c == '*'))
+      return false;
+    componentStart = false;
+  }
+  return !componentStart;
+}
 bool utf8(::bridge::compat::span<const std::uint8_t> bytes) {
   std::size_t i = 0;
   while (i < bytes.size()) {
@@ -44,6 +76,33 @@ bool utf8(::bridge::compat::span<const std::uint8_t> bytes) {
   return true;
 }
 } // namespace
+bool valid_proxy_host(std::string_view host) noexcept {
+  if (host.empty() || host.size() > 253) return false;
+  if (host.find(':') != std::string_view::npos) {
+    if (host.size() >= 46 || host.find_first_not_of("0123456789abcdefABCDEF:.") != std::string_view::npos)
+      return false;
+    std::array<char, 46> address{};
+    std::copy(host.begin(), host.end(), address.begin());
+    in6_addr parsed{};
+#ifdef _WIN32
+    return InetPtonA(AF_INET6, address.data(), &parsed) == 1;
+#else
+    return inet_pton(AF_INET6, address.data(), &parsed) == 1;
+#endif
+  }
+  while (!host.empty()) {
+    const auto end = host.find('.');
+    const auto label = host.substr(0, end);
+    if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-' ||
+        !std::all_of(label.begin(), label.end(), [](char c) {
+          return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '-';
+        })) return false;
+    if (end == std::string_view::npos) return true;
+    host.remove_prefix(end + 1);
+  }
+  return false;
+}
 ConnectionConfig decode_connection_config(::bridge::compat::span<const std::uint8_t> bytes) {
   if (bytes.size() > maximum_configure_bytes)
     throw ProtocolError();
@@ -66,7 +125,7 @@ ConnectionConfig decode_connection_config(::bridge::compat::span<const std::uint
     return std::string(slice.begin(), slice.end());
   };
   const auto schema = number(2);
-  if (schema < 1 || schema > 15 || (schema < 15 && bytes.size() > 2048))
+  if (schema < 1 || schema > 20 || (schema < 15 && bytes.size() > 2048))
     throw ProtocolError();
   ConnectionConfig config{};
   config.host = text(253);
@@ -150,9 +209,9 @@ ConnectionConfig decode_connection_config(::bridge::compat::span<const std::uint
     if (!valid_ip_settings(config.ip_mask, config.prefer_ipv6, config.force_ip_version))
       throw ProtocolError();
   }
-  if (schema == 15) {
+  if (schema >= 15) {
     const auto count = number(2);
-    if (!count || count > files::maximum_drives) throw ProtocolError();
+    if ((schema == 15 && !count) || count > files::maximum_drives) throw ProtocolError();
     config.drives.reserve(static_cast<std::size_t>(count));
     std::vector<std::string> keys;
     keys.reserve(static_cast<std::size_t>(count));
@@ -166,6 +225,94 @@ ConnectionConfig decode_connection_config(::bridge::compat::span<const std::uint
       if (std::find(keys.begin(), keys.end(), key) != keys.end()) throw ProtocolError();
       keys.push_back(std::move(key));drive.read_only = policy != 0;
       config.drives.push_back(std::move(drive));
+    }
+  }
+  if (schema >= 16) {
+    const auto ports = [&](HostPort &port, bool serial) {
+      port.name = text(maximum_port_name_bytes);
+      port.path = text(maximum_port_path_bytes);
+      if (port.name.empty() || port.name.front() == ' ' || port.name.back() == ' ' ||
+          !std::all_of(port.name.begin(), port.name.end(), [](char c) {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                   (c >= '0' && c <= '9') || c == '_' || c == '-' || c == ' ';
+          }) ||
+          port.path.empty())
+        throw ProtocolError();
+      if (serial) {
+        port.driver = text(16);
+        if (!port.driver.empty() && port.driver != "Serial" &&
+            port.driver != "SerCx" && port.driver != "SerCx2")
+          throw ProtocolError();
+        const auto permissive = number(1), padding = number(1);
+        if (permissive > 1 || padding) throw ProtocolError();
+        port.permissive = permissive != 0;
+      } else {
+        const auto padding = number(2);
+        if (padding) throw ProtocolError();
+      }
+    };
+    std::vector<std::string> serial_keys, parallel_keys;
+    const auto serial_count = number(2);
+    if (serial_count > maximum_ports) throw ProtocolError();
+    config.serial.reserve(static_cast<std::size_t>(serial_count));
+    for (std::uint64_t i = 0; i < serial_count; ++i) {
+      HostPort port;
+      ports(port, true);
+      auto key = port.name;
+      std::transform(key.begin(), key.end(), key.begin(),
+                     [](unsigned char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : static_cast<char>(c); });
+      if (std::find(serial_keys.begin(), serial_keys.end(), key) != serial_keys.end()) throw ProtocolError();
+      serial_keys.push_back(std::move(key));
+      config.serial.push_back(std::move(port));
+    }
+    const auto parallel_count = number(2);
+    if (parallel_count > maximum_ports) throw ProtocolError();
+    config.parallel.reserve(static_cast<std::size_t>(parallel_count));
+    for (std::uint64_t i = 0; i < parallel_count; ++i) {
+      HostPort port;
+      ports(port, false);
+      auto key = port.name;
+      std::transform(key.begin(), key.end(), key.begin(),
+                     [](unsigned char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : static_cast<char>(c); });
+      if (std::find(parallel_keys.begin(), parallel_keys.end(), key) != parallel_keys.end()) throw ProtocolError();
+      parallel_keys.push_back(std::move(key));
+      config.parallel.push_back(std::move(port));
+    }
+    if (schema == 16 && config.serial.empty() && config.parallel.empty()) throw ProtocolError();
+  }
+  if (schema >= 17) {
+    config.proxy_type = static_cast<std::uint8_t>(number(1));
+    const auto proxy_auth = number(1);
+    config.proxy_port = static_cast<std::uint16_t>(number(2));
+    config.proxy_host = text(253);
+    if (schema >= 19 && config.proxy_type == 0) {
+      if (proxy_auth != 0 || config.proxy_port != 0 || !config.proxy_host.empty())
+        throw ProtocolError();
+    } else {
+      if ((config.proxy_type != 1 && config.proxy_type != 2) ||
+          (schema == 17 && proxy_auth != 0) || (schema == 18 && proxy_auth != 1) || proxy_auth > 1 ||
+          !config.proxy_port || !valid_proxy_host(config.proxy_host) || !valid_proxy_host(config.host))
+        throw ProtocolError();
+      config.proxy_auth = proxy_auth != 0;
+    }
+  }
+  if (schema >= 19) {
+    config.tls_security_level = static_cast<std::uint8_t>(number(1));
+    if (config.tls_security_level > 5) throw ProtocolError();
+    config.server_name = text(253);
+    if (!config.server_name.empty() && !valid_proxy_host(config.server_name)) throw ProtocolError();
+  }
+  if (schema >= 20) {
+    config.free_rdp_log_configured = true;
+    config.free_rdp_log_level = static_cast<std::uint8_t>(number(1));
+    if (config.free_rdp_log_level > 6) throw ProtocolError();
+    const auto filter_count = number(2);
+    if (filter_count > 16) throw ProtocolError();
+    config.free_rdp_log_filters.reserve(static_cast<std::size_t>(filter_count));
+    for (std::uint64_t i = 0; i < filter_count; ++i) {
+      auto filter = text(256);
+      if (!valid_free_rdp_log_filter(filter)) throw ProtocolError();
+      config.free_rdp_log_filters.push_back(std::move(filter));
     }
   }
   if (offset != bytes.size() || config.host.empty() ||

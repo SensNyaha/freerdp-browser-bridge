@@ -3,6 +3,7 @@
 #include "cursor.hpp"
 #include "output_queue.hpp"
 #include "files.hpp"
+#include "host_printers.hpp"
 #include "device_inventory.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <memory>
@@ -72,6 +73,93 @@ TEST_CASE("Output control capacity rejects without overwriting and wraps FIFO st
     for (std::size_t i = 0; i < OutputQueue::control_capacity; ++i)
       REQUIRE(queue.take()->request_id == i);
   }
+}
+TEST_CASE("Virtual printer notices use a bounded uncorrelated control slot") {
+  OutputQueue queue;
+  std::array<std::uint8_t, 24> job{};
+  job[1] = 1;
+  job[7] = 1;
+  job[15] = 17;
+  job[23] = 4;
+  REQUIRE(queue.push(Kind::printer_job_ready, 0, job) == EnqueueStatus::accepted);
+  REQUIRE(queue.push(Kind::printer_job_ready, 1, job) == EnqueueStatus::invalid);
+  REQUIRE(queue.push(Kind::printer_job_ready, 0, {}) == EnqueueStatus::invalid);
+  for (const auto offset : {1U, 7U, 15U}) {
+    auto invalid = job;
+    invalid[offset] = 0;
+    REQUIRE(queue.push(Kind::printer_job_ready, 0, invalid) == EnqueueStatus::invalid);
+  }
+  job[7] = 65;
+  REQUIRE(queue.push(Kind::printer_job_ready, 0, job) == EnqueueStatus::invalid);
+  job[7] = 1;
+  job[16] = 1;
+  REQUIRE(queue.push(Kind::printer_job_ready, 0, job) == EnqueueStatus::invalid);
+  REQUIRE(queue.stats().records == 1);
+  REQUIRE(queue.take()->kind == Kind::printer_job_ready);
+}
+TEST_CASE("Printer resource snapshots require a valid correlated control record") {
+  OutputQueue queue;
+  printers::ResourceSnapshot snapshot{};
+  snapshot.sequence = 42;
+  snapshot.active_jobs = 1;
+  auto bytes = printers::encode_resource_snapshot(snapshot);
+  REQUIRE(queue.push(Kind::printer_resource_snapshot, 0, bytes) == EnqueueStatus::invalid);
+  REQUIRE(queue.push(Kind::printer_resource_snapshot, 8, {}) == EnqueueStatus::invalid);
+  REQUIRE(queue.push(Kind::printer_resource_snapshot, 8, bytes) == EnqueueStatus::accepted);
+  bytes.back() = 1;
+  REQUIRE(queue.push(Kind::printer_resource_snapshot, 9, bytes) == EnqueueStatus::invalid);
+  const auto packet = queue.take();
+  REQUIRE(packet);
+  REQUIRE(packet->kind == Kind::printer_resource_snapshot);
+  REQUIRE(packet->request_id == 8);
+  REQUIRE(printers::decode_resource_snapshot(packet->payload).sequence == 42);
+  REQUIRE_FALSE(queue.take());
+}
+TEST_CASE("Printer cache prepare and drain receipts use bounded correlated control slots") {
+  OutputQueue queue;
+  const std::array<std::uint8_t,16> receipt{};
+  REQUIRE(queue.push(Kind::printer_cache_prepare_result, 31, receipt) == EnqueueStatus::accepted);
+  REQUIRE(queue.push(Kind::printer_cache_drain_result, 32, receipt) == EnqueueStatus::accepted);
+  REQUIRE(queue.stats().records == 2);
+  const auto prepare = queue.take();
+  REQUIRE(prepare);
+  REQUIRE(prepare->kind == Kind::printer_cache_prepare_result);
+  REQUIRE(prepare->request_id == 31);
+  const auto drain = queue.take();
+  REQUIRE(drain);
+  REQUIRE(drain->kind == Kind::printer_cache_drain_result);
+  REQUIRE(drain->request_id == 32);
+  REQUIRE_FALSE(queue.take());
+}
+TEST_CASE("Printer cache output owns bounded FIFO copies and its final fence cannot overtake events") {
+  const auto queue = std::make_unique<OutputQueue>();
+  std::vector<std::uint8_t> event{2,0,0,0,4,0,0,0,1,0,0,0,'P',0,0,0,0xa5};
+  REQUIRE(queue->push(Kind::printer_cache_event, 0, event) == EnqueueStatus::invalid);
+  auto bad = event;bad[8] = 2;
+  REQUIRE(queue->push(Kind::printer_cache_event, 1, bad) == EnqueueStatus::invalid);
+  for (unsigned round = 0; round < 3; ++round) {
+    for (std::size_t n = 1; n <= OutputQueue::cache_capacity; ++n)
+      REQUIRE(queue->push(Kind::printer_cache_event, n, event) == EnqueueStatus::accepted);
+    REQUIRE(queue->push(Kind::printer_cache_event, 17, event) == EnqueueStatus::full);
+    REQUIRE(queue->push(Kind::heartbeat_ack, 99, {}) == EnqueueStatus::accepted);
+    REQUIRE(queue->push(Kind::printer_cache_fence, 16, std::array<std::uint8_t,16>{}) == EnqueueStatus::accepted);
+    event.back() = 0;
+    REQUIRE(queue->take()->kind == Kind::heartbeat_ack);
+    for (std::size_t n = 1; n <= OutputQueue::cache_capacity; ++n) {
+      const auto packet = queue->take();
+      REQUIRE(packet->kind == Kind::printer_cache_event);
+      REQUIRE(packet->request_id == n);
+      REQUIRE(packet->payload.back() == 0xa5);
+    }
+    REQUIRE(queue->take()->kind == Kind::printer_cache_fence);
+    REQUIRE_FALSE(queue->take());
+    event.back() = 0xa5;
+  }
+  REQUIRE(queue->push(Kind::printer_cache_event, 1, event) == EnqueueStatus::accepted);
+  queue->discard_all();
+  REQUIRE(queue->stats().records == 0);
+  REQUIRE(queue->stats().bytes == 0);
+  REQUIRE_FALSE(queue->take());
 }
 TEST_CASE("Output latest audio replaces with discontinuity and removes stale epochs atomically") {
   OutputQueue queue;
@@ -185,19 +273,40 @@ TEST_CASE("Output refusal validates limits and direction before ownership; exact
                                          0, 1, 0, 65536, std::vector<std::uint8_t>(65536)}, true);
   REQUIRE(queue->push(Kind::file_result, 78, file_reply) == EnqueueStatus::accepted);
   REQUIRE(queue->push(Kind::file_result, 79, file_reply) == EnqueueStatus::full);
+  // Exercise all independently bounded lanes, including full-size cache Add.
+  std::vector<std::uint8_t> cached;
+  const auto le32 = [&](std::uint32_t value) {
+    for (unsigned n = 0; n < 4; ++n)
+      cached.push_back(static_cast<std::uint8_t>(value >> (8U * n)));
+  };
+  le32(1);
+  cached.insert(cached.end(), {'P','R','N','0','1',0,0,0});
+  le32(1024);le32(512);le32(512);le32(32768);
+  cached.insert(cached.end(), 1024, 0xff);
+  for (unsigned title = 0; title < 2; ++title) {
+    for (unsigned n = 0; n < 255; ++n) cached.insert(cached.end(), {'x',0});
+    cached.insert(cached.end(), {0,0});
+  }
+  cached.insert(cached.end(), 32768, 0xa5);
+  REQUIRE(cached.size() == ::bridge::printers::rdpdr::maximum_cache_event);
+  for (std::size_t n = 0; n < OutputQueue::cache_capacity; ++n)
+    REQUIRE(queue->push(Kind::printer_cache_event, n + 1, cached) == EnqueueStatus::accepted);
+  REQUIRE(queue->push(Kind::printer_cache_event, 17, cached) == EnqueueStatus::full);
   for (std::size_t i = 0; i < OutputQueue::control_capacity; ++i)
     REQUIRE(queue->push(Kind::hello_ack, i, std::array<std::uint8_t, 4096>{}) ==
             EnqueueStatus::accepted);
   REQUIRE(queue->stats().records == OutputQueue::max_records);
-  REQUIRE(queue->stats().bytes == 26091195);
-  REQUIRE(queue->stats().high_water_bytes == 26091195);
+  constexpr auto maximum_bytes = 26091195 + OutputQueue::cache_capacity *
+      (::bridge::printers::rdpdr::maximum_cache_event + header_bytes);
+  REQUIRE(queue->stats().bytes == maximum_bytes);
+  REQUIRE(queue->stats().high_water_bytes == maximum_bytes);
   std::optional<Packet> final;
   while (auto record = queue->take())
     final = std::move(record);
   REQUIRE(final->kind == Kind::frame_avc);
   REQUIRE(final->payload[0] == 0); // Producer mutation did not change owned output.
   REQUIRE(queue->stats().bytes == 0);
-  REQUIRE(queue->stats().high_water_bytes == 26091195);
+  REQUIRE(queue->stats().high_water_bytes == maximum_bytes);
 }
 TEST_CASE("Clipboard output owns one correlated result and latest scalar state outside control "
           "capacity") {

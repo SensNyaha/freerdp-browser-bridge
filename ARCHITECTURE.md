@@ -187,6 +187,63 @@ Two modes:
 
 The spool mode requires server-side-compatible printer driver behavior and must be tested against target Windows versions. It is not acceptable to claim generic driver compatibility without integration tests.
 
+Windows host printing isolates blocking Winspool calls in one process-scoped
+helper per RDP worker. The helper has no FreeRDP instance or RDP credentials;
+the session still has exactly one FreeRDP worker as required by ADR-001.
+Only the worker's inherited private byte pipe carries bounded print metadata
+and chunks. A kernel Job Object assigns the helper atomically at creation,
+limits its resources/children and kills it when the worker dies. The worker
+bounds IPC waits and joins pending IO and process ownership before releasing
+their buffers/handles; an unjoinable launcher/IO callback fails the worker
+closed. Process termination alone never proves spool cancellation.
+Session supervision must account for helper resources and unconfirmed OS job
+ownership, including worker failure, before printing is enabled. The unreleased
+Linux CUPS and Windows Winspool backends are now bound to their source workers
+through the verified private printer-cache setup path. This does not enable
+public printer selection or prove an actual connected RDPDR print request,
+successful OS spooling, helper-resource accounting after uncertain jobs,
+platform/driver compatibility or release acceptance. [Implementation and acceptance scope](DEVICE_REDIRECTION.md#checked-windows-winspool-transport-unreleased).
+
+Printer cache continuity belongs to a bounded runtime client owner across
+disposable workers, scoped to principal, verified server/route/trust identity
+and immutable deployment policy. Logical names and opaque server configuration
+cannot change the physical host queue or driver grant. Private ordered commits,
+a clean final fence and joined worker/IO ownership are required for reuse;
+uncertain failure taints the client until explicit reset. This internal
+component enables only the private cache handoff; it does not advertise or
+accept a physical print job. Public session-manager selection and the remaining
+OS/RDPDR/resource gates are separate. It stores no profiles or preferences on
+disk (ADR-005).
+[Private cache contract and lifetime](PROTOCOL.md#host-printer-client-cache-unreleased-inactive).
+
+The pinned SDK loads its static channel before TLS verification, then creates
+RDPDR devices during the later connected callback. The internal provider can
+reserve printer routing with no printer registration/descriptors, refusing
+activation until the trusted owner attaches its scoped cache. This permits
+server verification before cached names/BLOBs enter announcements. Missing or
+failed attachment closes the channel; the SDK ordering fixture does not replace
+the still-required production certificate/supervisor binding.
+
+The worker now reports one private verified TLS peer observation for the
+configured direct host/port. Node binds session trust to its exact accepted
+prompt and exposes an immutable view only while the owned connection remains
+active. It forwards no new browser event. This establishes the observation
+source for cache scope derivation. The internal supervisor registry now binds
+opaque, nonserializable client handles to the authenticated application owner,
+configured route/account/trust settings, verified certificate and immutable
+printer policy. Worker provenance uses a private identity map, not a caller's
+peer snapshot or cache key. It reserves at most 16 clients across registries in
+one Node supervisor module context (up to 64 MiB committed cache BLOBs, with
+separate bounded seed/setup/IO storage). Explicit reset/close and joined cache
+transport retirement govern reuse; there is no automatic eviction or profile
+database. Independent JS isolates have independent supervisor budgets.
+The runtime IO owner now binds that registry to the exact worker's existing
+decoder, writer and request sequence, without a second carrier reader. It
+bounds queued events separately from ordinary control and retains cache
+reservations until actual child exit, writer callbacks and carrier retirement
+join. Session-manager adoption, the native deferred cache-setup handshake and
+printer resource/OS acceptance remain unfinished.
+
 ## 10. Smartcard / USB / serial architecture
 
 Bridge-host device redirection uses FreeRDP's native channel implementations and OS libraries (`pcsc-lite`, `libusb`, device nodes). Browser-host physical devices require a companion agent. The server API capability model must expose `origin: bridge-host | browser-virtual | companion` for every device.

@@ -13,29 +13,37 @@
 #endif
 
 namespace bridge::files::rdpdr {
-bool restrict_capabilities(::bridge::compat::span<std::uint8_t> packet) noexcept {
+bool restrict_capabilities(::bridge::compat::span<std::uint8_t> packet, DeviceTypes selected) noexcept {
   if (packet.size() < 4) return false;
   const auto word = [&](std::size_t n) { return std::uint32_t(packet[n]) | std::uint32_t(packet[n + 1]) << 8U; };
   if (word(0) != 0x4472 || word(2) != 0x4350) return true;
   if (packet.size() < 8) return false;
   const auto count = word(4);
-  if (!count || count > 2) return false;
+  const bool ports = selected.serial || selected.parallel;
+  const auto maximum = 1U + (selected.drives ? 1U : 0U) + (selected.printers ? 1U : 0U) +
+                       (ports ? 1U : 0U);
+  if (!count || count > maximum) return false;
   std::size_t offset = 8, general = 0;
-  bool drive = false;
+  bool drive = false, printer = false, port = false;
   for (std::uint32_t n = 0; n < count; ++n) {
     if (packet.size() - offset < 8) return false;
-    const auto type = word(offset), size = word(offset + 2);
-    if (size < 8 || size > packet.size() - offset || word(offset + 4) != 2 || word(offset + 6)) return false;
-    if (type == 1 && size == 44 && !general) general = offset;
-    else if (type == 4 && size == 8 && !drive) drive = true;
+    const auto type = word(offset), size = word(offset + 2), version = word(offset + 4);
+    if (size < 8 || size > packet.size() - offset || word(offset + 6)) return false;
+    if (type == 1 && size == 44 && version == 2 && !general) general = offset;
+    else if (type == 4 && size == 8 && version == 2 && selected.drives && !drive) drive = true;
+    else if (type == 2 && size == 8 && version == 1 && selected.printers && !printer) printer = true;
+    else if (type == 3 && size == 8 && version == 1 && ports && !port) port = true;
     else return false;
     offset += size;
   }
-  if (offset != packet.size() || !general) return false;
+  // The pinned client may still announce configured devices when the peer
+  // omits CAP_PORT_TYPE. Stop before a selected port can be announced.
+  if (offset != packet.size() || !general || (ports && !port)) return false;
+  const auto mask = (selected.drives ? managed_io_mask : 0U) | (selected.printers ? 0x15U : 0U) |
+                     (ports ? 0x9dU : 0U);
   const auto io = std::uint32_t(packet[general + 20]) | std::uint32_t(packet[general + 21]) << 8U |
                   std::uint32_t(packet[general + 22]) << 16U | std::uint32_t(packet[general + 23]) << 24U;
-  for (unsigned n = 0; n < 4; ++n) packet[general + 20 + n] = static_cast<std::uint8_t>((io & managed_io_mask) >> (8U * n));
-  // ioCode2/extraFlags1/extraFlags2: no reserved operations or pipelined async IO.
+  for (unsigned n = 0; n < 4; ++n) packet[general + 20 + n] = static_cast<std::uint8_t>((io & mask) >> (8U * n));
   for (const auto at : {24U, 32U, 36U}) std::fill_n(packet.data() + general + at, 4, std::uint8_t{0});
   return true;
 }

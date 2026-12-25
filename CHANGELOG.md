@@ -4,7 +4,38 @@ Product release versions follow [the version policy](docs/VERSIONING.md).
 
 ## Unreleased
 
-## 0.7.0 — 2026-10-30
+## 0.8.0 — in preparation
+
+Scoped connection-core capability release; prepublication acceptance passes
+exact npm/runtime archives, versioned checks, consumers, standalone candidates,
+hosted Windows Server 2025/Ubuntu 24.04 acceptance and owned Astra/RED OS
+0.7.0-to-0.8.0 upgrades. Stable public delivery remains pending; public stable
+is still 0.7.0. [Accepted scope, exact archives and limits](docs/RELEASE_0_8_0.md).
+
+- Add explicit authenticated HTTP CONNECT and SOCKS5 RDP proxy routes with IPv4
+  and IPv6 endpoint/target validation and ambient-proxy suppression. Local
+  fixture proxies and live lab XRDP checks pass; independently deployed proxy
+  products and live proxy refusal/timeout profiles remain explicit CON-03
+  limitations.
+- Add explicit OpenSSL TLS security level and certificate server-name
+  configuration with pre-start validation and capability gating.
+- Add persistent certificate trust with explicit remember/forget decisions,
+  strict changed/expired/wrong-name refusal and bounded private directory
+  storage.
+- Add bounded worker-replacement reconnect with joined old-worker retirement,
+  token/lease invalidation, certificate-store recheck and sibling survival.
+  Live authentication-refusal evidence and FreeRDP auto-reconnect cookies stay
+  excluded under the explicit CON-05 limitation.
+- Add optional manager idle-session timeout for inactive attachments and safe
+  input release across reset, detach, close and reconnect; live owned-XRDP X11
+  release checks pass on exact Astra 1.7.5 and RED OS 7.3.
+- Add per-session FreeRDP diagnostic logging with native bounded redaction,
+  default-off behavior and host-only callbacks.
+- Keep inherited host printer/serial/parallel/Stage 8 paths experimental/private,
+  opt-in and outside accepted 0.8.0 claims; physical redirection, OS file
+  clipboard, RemoteApp/RAIL and remaining V1 matrices stay open.
+
+## 0.7.0 - 2026-10-30
 
 Bridge-host metadata inventory is published in ten exact npm packages,
 five GitHub Releases and final standalone distributions. Eight fresh registry

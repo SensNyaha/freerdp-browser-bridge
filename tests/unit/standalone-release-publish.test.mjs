@@ -228,6 +228,10 @@ test('standalone release seed and API refuse unsupported versions, foreign endpo
     version: '0.2.5',
     ref: 'v0.2.5',
   });
+  assert.deepEqual(standaloneUpgradeSeed('0.8.0'), {
+    version: '0.7.0',
+    ref: 'v0.7.0',
+  });
   assert.equal(standaloneUpgradeSeed('0.2.4'), undefined);
   assert.throws(
     () => standaloneUpgradeSeed('0.2.5-beta'),

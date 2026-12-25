@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import {
   classifyNativeConnectionFailure,
   NativeSessionWorker,
+  WorkerError,
 } from '../../packages/node-bridge/dist/index.js';
 
 const paths = { workerPath: 'unused-worker', runtimeRoot: 'unused-runtime' };
@@ -197,4 +198,108 @@ test('native session adapter publishes classified fixed failures from terminal s
   } finally {
     unsubscribe();
   }
+});
+
+test('native session printer-cache binding arms before connect and attaches only at verified-peer', async () => {
+  const owner = new EventEmitter();
+  const calls = [];
+  let connectionConfig;
+  const config = {
+    target: { host: '127.0.0.1' },
+    auth: { username: 'test' },
+    redirection: { printers: [{ mode: 'host', name: 'Lab Printer' }] },
+  };
+  owner.state = 'created';
+  owner.build = undefined;
+  owner.start = async () => {
+    calls.push('start');
+    owner.state = 'ready';
+    owner.build = { capabilities: { connectCore: true, basicInput: false } };
+    return owner.build;
+  };
+  owner.nativePreparePrinterCache = async () => {
+    calls.push('prepare');
+  };
+  owner.connect = async (value) => {
+    calls.push('connect');
+    connectionConfig = value;
+    owner.emit('verified-peer', {
+      port: 3389,
+      fingerprint: 'sha256:' + '12'.repeat(32),
+      untrusted: false,
+      hostnameMismatch: false,
+    });
+  };
+  owner.close = async () => {
+    calls.push('close');
+    owner.state = 'closed';
+  };
+  owner.terminate = () => calls.push('terminate');
+  class Adapter extends NativeSessionWorker {
+    createWorkerProcess() {
+      return owner;
+    }
+  }
+  const adapter = new Adapter(paths);
+  const settled = Promise.resolve(true);
+  adapter.bindHostPrinterCache({
+    attach(worker) {
+      assert.equal(worker, owner);
+      calls.push('attach');
+      return { ready: Promise.resolve(), settled, abort() {} };
+    },
+  });
+  try {
+    await adapter.start(config, new AbortController().signal);
+    assert.deepEqual(calls, ['start', 'prepare', 'connect', 'attach']);
+    assert.deepEqual(connectionConfig, {
+      target: { host: '127.0.0.1' },
+      auth: { username: 'test' },
+    });
+    assert.equal(config.redirection.printers[0].name, 'Lab Printer');
+  } finally {
+    await adapter.close();
+  }
+  assert.deepEqual(calls, ['start', 'prepare', 'connect', 'attach', 'close']);
+});
+
+test('native session printer-cache preparation refusal prevents RDP connect', async () => {
+  const owner = new EventEmitter();
+  let connectCalls = 0;
+  owner.state = 'created';
+  owner.start = async () => {
+    owner.state = 'ready';
+    owner.build = { capabilities: { connectCore: true, basicInput: false } };
+    return owner.build;
+  };
+  owner.nativePreparePrinterCache = async () => {
+    throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+  };
+  owner.connect = async () => {
+    connectCalls++;
+  };
+  owner.close = async () => {
+    owner.state = 'closed';
+  };
+  owner.terminate = () => {};
+  class Adapter extends NativeSessionWorker {
+    createWorkerProcess() {
+      return owner;
+    }
+  }
+  const adapter = new Adapter(paths);
+  adapter.bindHostPrinterCache({
+    attach() {
+      assert.fail('TLS peer is unavailable after preparation refusal');
+    },
+  });
+  await assert.rejects(
+    adapter.start(
+      { target: { host: '127.0.0.1' }, auth: { username: 'test' } },
+      new AbortController().signal,
+    ),
+    { code: 'RDP_SETTING_NOT_IMPLEMENTED' },
+  );
+  assert.equal(connectCalls, 0);
+  await adapter.close();
 });

@@ -16,6 +16,36 @@ worker executable available again.
 Current delivery criteria and evidence boundaries are in
 [practical MVP acceptance](MVP_ACCEPTANCE.md).
 
+Windows TLS fixtures locate Git for Windows and prefer its native
+`ucrt64/bin/openssl.exe`, falling back to `mingw64/bin/openssl.exe`. They do not
+use the slower `usr/bin` MSYS executable. RSA-2048, certificate verification
+and the existing test deadlines remain unchanged. A local diagnostic measured
+a 13.05-second MSYS OpenSSL invocation against 0.14–0.32 seconds for three
+native fixture preparations. This explains the executable choice; it does not
+establish the cause of every host timing or temporary-directory lock failure.
+
+Wrap a TLS test's complete caller setup in `withRdpTlsFixture`, including API
+server construction. The helper joins endpoint close and removes its private
+fixture directory even when a constructor rejects before the caller's inner
+cleanup block. Controls check the real listener/resource count and an actual
+API integrity refusal, with no execution of the deliberately invalid worker.
+Fixture certificate generation, verification and deadlines are unchanged.
+
+After an incremental native worker build, build `bridge-runtime-manifest`
+before running a `WorkerProcess` test. That standard target updates the exact
+worker/recovery-helper hashes. Building only `rdp-worker` can leave the prior
+manifest behind; `RUNTIME_RECOVERY_MISMATCH` must remain a startup refusal,
+never a reason to disable integrity checks or hand-edit the manifest.
+
+Browser fixtures close their owned `BrowserContext` instances before joining
+`browser.close()`. The shared test helper attempts browser cleanup even when a
+context refuses and propagates cleanup failures after their operations join.
+Existing test deadlines and explicit abort handlers remain unchanged. This
+order reduced observed Windows Edge shutdown delays in the owned synthetic
+fixtures; it does not establish the OS cause of variable process-exit times.
+The original failed run and the unchanged-assertion comparison remain in
+`build/current-validation/printer-cache-handoff-diagnostics.json`.
+
 The bundled builder explicitly prepares corresponding-source archives after
 staging native binaries. A vcpkg binary-cache hit can restore libraries without
 downloading their upstream sources. `scripts/fetch-native-package-sources.mjs`

@@ -120,12 +120,122 @@ test('unprivileged host/device/channel/TLS and restricted-admin settings are den
     { redirection: { serial: [{ name: 'COM1', path: '/dev/ttyS0' }] } },
     { redirection: { usb: [{ match: { vid: '1234' }, auto: true }] } },
     { redirection: { staticChannels: [{ name: 'exec' }] } },
-    { security: { tlsSecurityLevel: 0 } },
     { security: { minimumTls: null } },
     { auth: { mode: 'restricted-admin', passwordHash: 'sentinel-HASH' } },
   ])
     assert.throws(
       () => validateSessionConfig({ ...base(), ...settings }),
+      ConfigError,
+    );
+});
+
+test('idle session timeout accepts bounded milliseconds or null and rejects malformed values', () => {
+  for (const idleSessionMs of [1000, 86400000, null]) {
+    const value = { ...base(), timeouts: { idleSessionMs } };
+    assert.deepEqual(validateSessionConfig(value), value);
+  }
+  for (const idleSessionMs of [999, 86400001, 1000.5, '1000', true]) {
+    assert.throws(
+      () => validateSessionConfig({ ...base(), timeouts: { idleSessionMs } }),
+      ConfigError,
+    );
+  }
+});
+
+test('explicit TLS security level and certificate server name are validated', () => {
+  for (const tlsSecurityLevel of [0, 1, 2, 3, 4, 5]) {
+    const config = {
+      ...base(),
+      target: { host: '127.0.0.1', serverName: 'rdp.example.test' },
+      security: { tlsSecurityLevel },
+    };
+    assert.deepEqual(validateSessionConfig(config), config);
+  }
+  for (const security of [
+    { tlsSecurityLevel: -1 },
+    { tlsSecurityLevel: 6 },
+    { tlsSecurityLevel: 1.5 },
+    { tlsSecurityLevel: null },
+  ])
+    assert.throws(
+      () => validateSessionConfig({ ...base(), security }),
+      ConfigError,
+    );
+  for (const serverName of ['', 'rdp example', 'rdp\nexample'])
+    assert.throws(
+      () =>
+        validateSessionConfig({
+          ...base(),
+          target: { host: '127.0.0.1', serverName },
+        }),
+      ConfigError,
+    );
+});
+
+test('FreeRDP diagnostic settings validate canonical level/filter grammar and clone arrays', () => {
+  const levels = ['OFF', 'FATAL', 'ERROR', 'WARN', 'INFO', 'DEBUG', 'TRACE'];
+  const filters = ['com.freerdp.core:TRACE', 'com.freerdp.*:DEBUG', '*:OFF'];
+  for (const freeRdpLogLevel of levels) {
+    const value = {
+      ...base(),
+      diagnostics: { freeRdpLogLevel, freeRdpLogFilters: filters },
+    };
+    const normalized = validateSessionConfig(value);
+    assert.deepEqual(normalized, value);
+    assert.notEqual(normalized.diagnostics, value.diagnostics);
+    assert.notEqual(
+      normalized.diagnostics.freeRdpLogFilters,
+      value.diagnostics.freeRdpLogFilters,
+    );
+  }
+  const empty = { ...base(), diagnostics: {} };
+  assert.deepEqual(validateSessionConfig(empty), empty);
+  const maximum = {
+    ...base(),
+    diagnostics: {
+      freeRdpLogFilters: Array.from(
+        { length: 16 },
+        () => 'a'.repeat(250) + ':TRACE',
+      ),
+    },
+  };
+  assert.equal(
+    validateSessionConfig(maximum).diagnostics.freeRdpLogFilters.length,
+    16,
+  );
+  for (const diagnostics of [
+    null,
+    [],
+    'INFO',
+    1,
+    { unknown: true },
+    { freeRdpLogLevel: 'info' },
+    { freeRdpLogLevel: 'SILENT' },
+    { freeRdpLogLevel: 2 },
+    { freeRdpLogLevel: null },
+    { freeRdpLogFilters: 'com.freerdp.core:TRACE' },
+    { freeRdpLogFilters: [1] },
+    { freeRdpLogFilters: Array(17).fill('*:INFO') },
+    ...[
+      '',
+      'a',
+      ':INFO',
+      'a:',
+      'a:info',
+      'a:BOGUS',
+      'a..b:INFO',
+      '.a:INFO',
+      'a.:INFO',
+      'a b:INFO',
+      'a,b:INFO',
+      'a/b:INFO',
+      'a:INFO:DEBUG',
+      'a:INFO:WARNING',
+      'a'.repeat(251) + ':TRACE',
+    ].map((filter) => ({ freeRdpLogFilters: [filter] })),
+  ])
+    assert.throws(
+      () => validateSessionConfig({ ...base(), diagnostics }),
       ConfigError,
     );
 });

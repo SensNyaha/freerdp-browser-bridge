@@ -1,3 +1,4 @@
+import { closeOwnedBrowser } from '../fixtures/browser-close.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
@@ -305,7 +306,7 @@ for (const codec of ['pcm', 'opus'])
         blockModule = false;
         releaseModule();
         await page?.close();
-        await browser?.close();
+        await closeOwnedBrowser(browser);
         await server.close();
       }
     },

@@ -12,8 +12,8 @@ BOOL load_managed_channels(rdpContext &context) noexcept {
   // This bridge owns the complete descriptor collection. Never interpret host
   // path selectors or permit another redirection backend through this loader.
   for (const auto key : {FreeRDP_RedirectDrives, FreeRDP_RedirectHomeDrive,
-                         FreeRDP_RedirectSerialPorts, FreeRDP_RedirectSmartCards,
-                         FreeRDP_RedirectPrinters})
+                         FreeRDP_RedirectSerialPorts, FreeRDP_RedirectParallelPorts,
+                         FreeRDP_RedirectSmartCards, FreeRDP_RedirectPrinters})
     if (freerdp_settings_get_bool(s, key)) return FALSE;
   const auto *paths = freerdp_settings_get_string(s, FreeRDP_DrivesToRedirect);
   if ((paths && *paths) || freerdp_dynamic_channel_collection_find(s, "rdpsnd")) return FALSE;

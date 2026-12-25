@@ -14,14 +14,32 @@ export * from './clipboard-image.js';
 export * from './clipboard-chunk.js';
 export * from './files.js';
 export * from './managed-drives.js';
+export * from './host-ports.js';
 export * from './device-inventory.js';
+export * from './host-printers.js';
+export * from './host-printer-resources.js';
+export * from './host-printer-cache.js';
+export * from './verified-peer.js';
+import { isIPv6 } from 'node:net';
+import { VERIFIED_PEER_BYTES } from './verified-peer.js';
 import {
   MAX_CONFIGURE_BYTES,
   managedDriveDescriptors,
   type ManagedDriveDescriptor,
 } from './managed-drives.js';
+import {
+  hostSerialDescriptors,
+  hostParallelDescriptors,
+  type HostSerialDescriptor,
+  type HostParallelDescriptor,
+} from './host-ports.js';
 import { FILE_METADATA_BYTES, FILE_MAX_RECORD_BYTES } from './files.js';
 import { HOST_INVENTORY_MAX_BYTES } from './device-inventory.js';
+import {
+  HOST_PRINTER_CACHE_MAX_EVENT,
+  HOST_PRINTER_CACHE_MAX_SETUP,
+} from './host-printer-cache.js';
+import { HOST_PRINTER_RESOURCE_SNAPSHOT_BYTES } from './host-printer-resources.js';
 import {
   MICROPHONE_OPUS_MIN_BYTES,
   MICROPHONE_OPUS_MAX_BYTES,
@@ -108,6 +126,24 @@ export enum Kind {
   FileResult = 49,
   HostInventory = 50,
   HostInventoryResult = 51,
+  PrinterCacheEvent = 52,
+  PrinterCacheCommit = 53,
+  PrinterCacheSetup = 54,
+  PrinterCacheSetupResult = 55,
+  PrinterCacheFence = 56,
+  VerifiedPeer = 57,
+  PrinterCachePrepare = 58,
+  PrinterCachePrepareResult = 59,
+  PrinterCacheDrain = 60,
+  PrinterCacheDrainResult = 61,
+  PrinterResourceSample = 62,
+  PrinterResourceSnapshot = 63,
+  PrinterSpoolPrepare = 64,
+  PrinterJobReady = 65,
+  ConnectWithPortAudit = 66,
+  HostPortActivity = 67,
+  ConnectWithPortAuditV2 = 68,
+  HostPortActivityV2 = 69,
 }
 
 export interface Packet {
@@ -136,6 +172,8 @@ function payloadLimit(kind: number): number {
     case Kind.ConfigureAck:
     case Kind.SecretAck:
     case Kind.Connect:
+    case Kind.ConnectWithPortAudit:
+    case Kind.ConnectWithPortAuditV2:
     case Kind.ConnectAck:
     case Kind.CertificateDecisionAck:
     case Kind.InputAck:
@@ -163,11 +201,13 @@ function payloadLimit(kind: number): number {
     case Kind.Configure:
       return MAX_CONFIGURE_BYTES;
     case Kind.Secret:
-      return 4096;
+      return 4610;
     case Kind.State:
       return 8;
     case Kind.Certificate:
       return 42;
+    case Kind.VerifiedPeer:
+      return VERIFIED_PEER_BYTES;
     case Kind.CertificateDecision:
       return 41;
     case Kind.Capture:
@@ -208,6 +248,31 @@ function payloadLimit(kind: number): number {
       return 8;
     case Kind.HostInventoryResult:
       return HOST_INVENTORY_MAX_BYTES;
+    case Kind.PrinterCacheEvent:
+      return HOST_PRINTER_CACHE_MAX_EVENT;
+    case Kind.PrinterCacheSetup:
+      return HOST_PRINTER_CACHE_MAX_SETUP;
+    case Kind.PrinterCacheCommit:
+    case Kind.PrinterCacheSetupResult:
+    case Kind.PrinterCacheFence:
+    case Kind.PrinterCachePrepareResult:
+    case Kind.PrinterCacheDrainResult:
+      return 16;
+    case Kind.PrinterJobReady:
+      return 24;
+    case Kind.HostPortActivity:
+      return 32;
+    case Kind.HostPortActivityV2:
+      return 40;
+    case Kind.PrinterSpoolPrepare:
+    case Kind.PrinterCachePrepare:
+      return 8;
+    case Kind.PrinterCacheDrain:
+      return 0;
+    case Kind.PrinterResourceSample:
+      return 0;
+    case Kind.PrinterResourceSnapshot:
+      return HOST_PRINTER_RESOURCE_SNAPSHOT_BYTES;
     case Kind.FrameAvc:
       return MAX_JPEG_BYTES + 2059 + 28;
     default:
@@ -232,6 +297,22 @@ export function decodeHeader(header: Buffer): {
   const length = header.readUInt32BE(20);
   if (
     length > payloadLimit(kind) ||
+    ([
+      Kind.PrinterCacheEvent,
+      Kind.PrinterCacheCommit,
+      Kind.PrinterCacheSetup,
+      Kind.PrinterCacheSetupResult,
+      Kind.PrinterSpoolPrepare,
+      Kind.PrinterCachePrepare,
+      Kind.PrinterCachePrepareResult,
+      Kind.PrinterCacheDrain,
+      Kind.PrinterCacheDrainResult,
+      Kind.PrinterResourceSample,
+      Kind.PrinterResourceSnapshot,
+    ].includes(kind) &&
+      header.readBigUInt64BE(12) === 0n) ||
+    (kind === Kind.PrinterCacheEvent && length < 12) ||
+    (kind === Kind.PrinterCacheSetup && length < 84) ||
     ((kind === Kind.HostInventory || kind === Kind.HostInventoryResult) &&
       header.readBigUInt64BE(12) === 0n) ||
     (kind === Kind.HostInventoryResult && length < 16) ||
@@ -239,6 +320,13 @@ export function decodeHeader(header: Buffer): {
       (length < FILE_METADATA_BYTES || header.readBigUInt64BE(12) === 0n)) ||
     (kind === Kind.MicrophoneState && header.readBigUInt64BE(12) !== 0n) ||
     (kind === Kind.ClipboardState && header.readBigUInt64BE(12) !== 0n) ||
+    (kind === Kind.PrinterJobReady && header.readBigUInt64BE(12) !== 0n) ||
+    ((kind === Kind.HostPortActivity || kind === Kind.HostPortActivityV2) &&
+      header.readBigUInt64BE(12) !== 0n) ||
+    ((kind === Kind.ConnectWithPortAudit ||
+      kind === Kind.ConnectWithPortAuditV2) &&
+      header.readBigUInt64BE(12) === 0n) ||
+    (kind === Kind.VerifiedPeer && header.readBigUInt64BE(12) !== 0n) ||
     ((kind === Kind.ClipboardCommand || kind === Kind.ClipboardResult) &&
       (length < CLIPBOARD_METADATA_BYTES ||
         header.readBigUInt64BE(12) === 0n)) ||
@@ -258,6 +346,8 @@ export function decodeHeader(header: Buffer): {
       Kind.FileCommand,
       Kind.FileResult,
       Kind.HostInventoryResult,
+      Kind.PrinterCacheEvent,
+      Kind.PrinterCacheSetup,
     ].includes(kind) &&
       length !== payloadLimit(kind)) ||
     (kind === Kind.Frame && length < 24) ||
@@ -394,6 +484,20 @@ export interface WorkerBuild {
     managedDrives?: true;
     xrdpLegacyDelete?: true;
     hostDeviceInventory?: true;
+    verifiedPeer?: true;
+    printerCacheControl?: true;
+    browserSpool?: true;
+    hostPorts?: true;
+    hostParallel?: true;
+    hostPortActivity?: true;
+    hostPortActivityV2?: true;
+    rdpProxy?: true;
+    rdpProxyIpv6?: true;
+    rdpProxyAuth?: true;
+    rdpTlsSecurityLevel?: true;
+    rdpServerName?: true;
+    certificateValidity?: true;
+    freeRdpLogging?: true;
     performanceSettings: boolean;
     ipSettings: boolean;
     processResourceBatch?: true;
@@ -451,7 +555,24 @@ export function decodeBuild(payload: Buffer): WorkerBuild {
       throw new ProtocolError();
     extensions = payload.readUInt32BE(offset + 4);
     if (
-      (extensions & ~16383) !== 0 ||
+      (extensions & ~268435455) !== 0 ||
+      ((extensions & 134217728) !== 0 && !(capabilities & 4)) ||
+      ((extensions & 16777216) !== 0 && !(capabilities & 4)) ||
+      ((extensions & 33554432) !== 0 && !(capabilities & 4)) ||
+      ((extensions & 67108864) !== 0 && !(capabilities & 4)) ||
+      ((extensions & 8388608) !== 0 && !(extensions & 2097152)) ||
+      ((extensions & 4194304) !== 0 && !(extensions & 2097152)) ||
+      ((extensions & 2097152) !== 0 && !(capabilities & 4)) ||
+      ((extensions & 1048576) !== 0 && !(extensions & 524288)) ||
+      ((extensions & 524288) !== 0 && !(extensions & 131072)) ||
+      ((extensions & 262144) !== 0 && !(extensions & 131072)) ||
+      ((extensions & 131072) !== 0 &&
+        (!(extensions & 2048) || !(extensions & 8192))) ||
+      ((extensions & 65536) !== 0 &&
+        (!(extensions & 32768) || !(extensions & 1024))) ||
+      ((extensions & 32768) !== 0 &&
+        (!(extensions & 16384) || !(capabilities & 4))) ||
+      ((extensions & 16384) !== 0 && !(capabilities & 4)) ||
       ((extensions & 8192) !== 0 && !['windows', 'linux'].includes(os)) ||
       ((extensions & 4096) !== 0 && !(extensions & 2048)) ||
       ((extensions & 2048) !== 0 &&
@@ -510,6 +631,34 @@ export function decodeBuild(payload: Buffer): WorkerBuild {
       ...((extensions & 1024) !== 0 ? { fileService: true as const } : {}),
       ...((extensions & 2048) !== 0 ? { managedDrives: true as const } : {}),
       ...((extensions & 4096) !== 0 ? { xrdpLegacyDelete: true as const } : {}),
+      ...((extensions & 16384) !== 0 ? { verifiedPeer: true as const } : {}),
+      ...((extensions & 65536) !== 0 ? { browserSpool: true as const } : {}),
+      ...((extensions & 131072) !== 0 ? { hostPorts: true as const } : {}),
+      ...((extensions & 262144) !== 0 ? { hostParallel: true as const } : {}),
+      ...((extensions & 2097152) !== 0 ? { rdpProxy: true as const } : {}),
+      ...((extensions & 4194304) !== 0 ? { rdpProxyIpv6: true as const } : {}),
+      ...((extensions & 8388608) !== 0 ? { rdpProxyAuth: true as const } : {}),
+      ...((extensions & 16777216) !== 0
+        ? { rdpTlsSecurityLevel: true as const }
+        : {}),
+      ...((extensions & 33554432) !== 0
+        ? { rdpServerName: true as const }
+        : {}),
+      ...((extensions & 67108864) !== 0
+        ? { certificateValidity: true as const }
+        : {}),
+      ...((extensions & 134217728) !== 0
+        ? { freeRdpLogging: true as const }
+        : {}),
+      ...((extensions & 1048576) !== 0
+        ? { hostPortActivityV2: true as const }
+        : {}),
+      ...((extensions & 524288) !== 0
+        ? { hostPortActivity: true as const }
+        : {}),
+      ...((extensions & 32768) !== 0
+        ? { printerCacheControl: true as const }
+        : {}),
       ...((extensions & 8192) !== 0
         ? { hostDeviceInventory: true as const }
         : {}),
@@ -608,8 +757,29 @@ export interface DeviceCapability {
   policy: 'disabled-by-default' | 'enabled';
 }
 
+export function validRdpProxyHost(host: string): boolean {
+  if (typeof host === 'string' && host.includes(':'))
+    return /^[0-9a-f:.]+$/i.test(host) && !/[\r\n]/.test(host) && isIPv6(host);
+  return (
+    typeof host === 'string' &&
+    host.length <= 253 &&
+    host
+      .split('.')
+      .every(
+        (label) =>
+          /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label) &&
+          !/[\r\n]/.test(label),
+      )
+  );
+}
+
 export interface ConnectionSettings {
+  proxy?: { type: 'http' | 'socks5'; host: string; port: number; auth?: true };
+  tlsSecurityLevel?: number;
+  serverName?: string;
   drives?: ManagedDriveDescriptor[];
+  serial?: HostSerialDescriptor[];
+  parallel?: HostParallelDescriptor[];
   host: string;
   username: string;
   domain: string;
@@ -645,9 +815,60 @@ export interface ConnectionSettings {
     targetBitrate: number;
     maxBitrate: number;
   };
+  diagnostics?: {
+    freeRdpLogLevel?:
+      | 'OFF'
+      | 'FATAL'
+      | 'ERROR'
+      | 'WARN'
+      | 'INFO'
+      | 'DEBUG'
+      | 'TRACE';
+    freeRdpLogFilters?: string[];
+  };
 }
+const freeRdpLogLevelValues = {
+  TRACE: 0,
+  DEBUG: 1,
+  INFO: 2,
+  WARN: 3,
+  ERROR: 4,
+  FATAL: 5,
+  OFF: 6,
+} as const;
+const freeRdpLogFilterPattern =
+  /^[A-Za-z0-9_*-]+(?:\.[A-Za-z0-9_*-]+)*:(?:OFF|FATAL|ERROR|WARN|INFO|DEBUG|TRACE)$/;
 /** Versioned non-secret connection settings. Passwords use a separate message class. */
 export function encodeConnectionSettings(c: ConnectionSettings): Buffer {
+  let diagnostics = c.diagnostics;
+  if (diagnostics !== undefined) {
+    if (
+      !diagnostics ||
+      typeof diagnostics !== 'object' ||
+      Array.isArray(diagnostics) ||
+      Object.keys(diagnostics).some(
+        (key) => !['freeRdpLogLevel', 'freeRdpLogFilters'].includes(key),
+      ) ||
+      (diagnostics.freeRdpLogLevel !== undefined &&
+        !(diagnostics.freeRdpLogLevel in freeRdpLogLevelValues)) ||
+      (diagnostics.freeRdpLogFilters !== undefined &&
+        (!Array.isArray(diagnostics.freeRdpLogFilters) ||
+          diagnostics.freeRdpLogFilters.length > 16 ||
+          diagnostics.freeRdpLogFilters.some(
+            (filter) =>
+              typeof filter !== 'string' ||
+              filter.length > 256 ||
+              !freeRdpLogFilterPattern.test(filter),
+          )))
+    )
+      throw new ProtocolError();
+    if (
+      diagnostics.freeRdpLogLevel === undefined &&
+      (!diagnostics.freeRdpLogFilters ||
+        diagnostics.freeRdpLogFilters.length === 0)
+    )
+      diagnostics = undefined;
+  }
   if (
     (c.dynamicResolution !== undefined &&
       typeof c.dynamicResolution !== 'boolean') ||
@@ -706,36 +927,56 @@ export function encodeConnectionSettings(c: ConnectionSettings): Buffer {
       (!(c.ip.mask & 2) && c.ip.forceIpVersion !== 0))
   )
     throw new ProtocolError();
-  const schema =
-    c.drives !== undefined
-      ? 15
-      : c.clipboard?.image === true
-        ? 14
-        : c.clipboard?.html === true
-          ? 13
-          : c.ip !== undefined
-            ? 12
-            : c.performance !== undefined
-              ? 11
-              : c.clipboard
-                ? 10
-                : c.audioBuffer200
-                  ? 9
-                  : c.opusInput
-                    ? 8
-                    : c.pcmInput
-                      ? 7
-                      : c.opusOutput
-                        ? 6
-                        : c.pcmOutput
-                          ? 5
-                          : c.touch
-                            ? 4
-                            : c.dynamicResolution
-                              ? 3
-                              : c.videoQuality
-                                ? 2
-                                : 1;
+  if (
+    (c.tlsSecurityLevel !== undefined &&
+      (!Number.isInteger(c.tlsSecurityLevel) ||
+        c.tlsSecurityLevel < 0 ||
+        c.tlsSecurityLevel > 5)) ||
+    (c.serverName !== undefined &&
+      (typeof c.serverName !== 'string' ||
+        c.serverName.length > 253 ||
+        !validRdpProxyHost(c.serverName)))
+  )
+    throw new ProtocolError();
+  const schema = diagnostics
+    ? 20
+    : c.tlsSecurityLevel !== undefined || c.serverName !== undefined
+      ? 19
+      : c.proxy !== undefined
+        ? c.proxy.auth
+          ? 18
+          : 17
+        : c.serial !== undefined || c.parallel !== undefined
+          ? 16
+          : c.drives !== undefined
+            ? 15
+            : c.clipboard?.image === true
+              ? 14
+              : c.clipboard?.html === true
+                ? 13
+                : c.ip !== undefined
+                  ? 12
+                  : c.performance !== undefined
+                    ? 11
+                    : c.clipboard
+                      ? 10
+                      : c.audioBuffer200
+                        ? 9
+                        : c.opusInput
+                          ? 8
+                          : c.pcmInput
+                            ? 7
+                            : c.opusOutput
+                              ? 6
+                              : c.pcmOutput
+                                ? 5
+                                : c.touch
+                                  ? 4
+                                  : c.dynamicResolution
+                                    ? 3
+                                    : c.videoQuality
+                                      ? 2
+                                      : 1;
   const parts: Buffer[] = [Buffer.from([0, schema])];
   for (const [value, maximum] of [
     [c.host, 253],
@@ -856,8 +1097,11 @@ export function encodeConnectionSettings(c: ConnectionSettings): Buffer {
         c.ip?.forceIpVersion ?? 0,
       ]),
     );
-  if (schema === 15) {
-    const drives = managedDriveDescriptors(c.drives);
+  if (schema >= 15) {
+    const drives =
+      schema >= 16 && c.drives === undefined
+        ? []
+        : managedDriveDescriptors(c.drives);
     const count = Buffer.alloc(2);
     count.writeUInt16BE(drives.length);
     parts.push(count);
@@ -871,8 +1115,96 @@ export function encodeConnectionSettings(c: ConnectionSettings): Buffer {
       parts.push(Buffer.from([drive.readOnly ? 1 : 0, 0]));
     }
   }
+  if (schema >= 16) {
+    const serial =
+      c.serial === undefined || (Array.isArray(c.serial) && !c.serial.length)
+        ? []
+        : hostSerialDescriptors(c.serial);
+    const parallel =
+      c.parallel === undefined ||
+      (Array.isArray(c.parallel) && !c.parallel.length)
+        ? []
+        : hostParallelDescriptors(c.parallel);
+    if (schema === 16 && !serial.length && !parallel.length)
+      throw new ProtocolError();
+    const serialCount = Buffer.alloc(2);
+    serialCount.writeUInt16BE(serial.length);
+    parts.push(serialCount);
+    for (const port of serial) {
+      for (const text of [port.name, port.path, port.driver ?? '']) {
+        const data = Buffer.from(text, 'utf8'),
+          length = Buffer.alloc(2);
+        length.writeUInt16BE(data.length);
+        parts.push(length, data);
+      }
+      parts.push(Buffer.from([port.permissive ? 1 : 0, 0]));
+    }
+    const parallelCount = Buffer.alloc(2);
+    parallelCount.writeUInt16BE(parallel.length);
+    parts.push(parallelCount);
+    for (const port of parallel) {
+      for (const text of [port.name, port.path]) {
+        const data = Buffer.from(text, 'utf8'),
+          length = Buffer.alloc(2);
+        length.writeUInt16BE(data.length);
+        parts.push(length, data);
+      }
+      parts.push(Buffer.from([0, 0]));
+    }
+  }
+  if (schema >= 17) {
+    if (c.proxy !== undefined) {
+      const { type, port, host } = c.proxy;
+      if (
+        !validRdpProxyHost(host) ||
+        !validRdpProxyHost(c.host) ||
+        (type !== 'http' && type !== 'socks5') ||
+        !Number.isInteger(port) ||
+        port < 1 ||
+        port > 65535 ||
+        Object.keys(c.proxy).some(
+          (key) => !['type', 'port', 'host', 'auth'].includes(key),
+        ) ||
+        (c.proxy.auth !== undefined && c.proxy.auth !== true)
+      )
+        throw new ProtocolError();
+      const route = Buffer.alloc(6);
+      route[0] = type === 'http' ? 1 : 2;
+      route[1] = c.proxy.auth === true ? 1 : 0;
+      route.writeUInt16BE(port, 2);
+      route.writeUInt16BE(host.length, 4);
+      parts.push(route, Buffer.from(host, 'ascii'));
+    } else {
+      if (schema !== 19 && schema !== 20) throw new ProtocolError();
+      parts.push(Buffer.alloc(6)); // Direct route: type/auth 0, port/host 0.
+    }
+  }
+  if (schema >= 19) {
+    parts.push(Buffer.from([c.tlsSecurityLevel ?? 2]));
+    const serverName = Buffer.from(c.serverName ?? '', 'utf8');
+    const length = Buffer.alloc(2);
+    length.writeUInt16BE(serverName.length);
+    parts.push(length, serverName);
+  }
+  if (schema >= 20 && diagnostics) {
+    parts.push(
+      Buffer.from([
+        freeRdpLogLevelValues[diagnostics.freeRdpLogLevel ?? 'OFF'],
+      ]),
+    );
+    const filters = diagnostics.freeRdpLogFilters ?? [];
+    const count = Buffer.alloc(2);
+    count.writeUInt16BE(filters.length);
+    parts.push(count);
+    for (const filter of filters) {
+      const data = Buffer.from(filter, 'ascii');
+      const length = Buffer.alloc(2);
+      length.writeUInt16BE(data.length);
+      parts.push(length, data);
+    }
+  }
   const result = Buffer.concat(parts);
-  if (result.length > (schema === 15 ? MAX_CONFIGURE_BYTES : 2048))
+  if (result.length > (schema >= 15 ? MAX_CONFIGURE_BYTES : 2048))
     throw new ProtocolError();
   return result;
 }
@@ -953,4 +1285,55 @@ export function encodeCertificateDecision(
   Buffer.from(prompt.fingerprint.slice(7), 'hex').copy(bytes, 8);
   bytes[40] = accept ? 1 : 0;
   return bytes;
+}
+
+export interface PortActivity {
+  readonly opened: number;
+  readonly used: number;
+  readonly retiredOnIoError: number;
+  readonly closed: number;
+  readonly cancelledIo?: number;
+}
+
+export function decodeHostPortActivity(bytes: Buffer, version: 1 | 2 = 1) {
+  const width = version === 2 ? 20 : 16;
+  if (bytes.length !== 2 * width) throw new ProtocolError();
+  const read = (offset: number): PortActivity => {
+    const opened = bytes.readUInt32BE(offset);
+    const used = bytes.readUInt32BE(offset + 4);
+    const retiredOnIoError = bytes.readUInt32BE(offset + 8);
+    const closed = bytes.readUInt32BE(offset + 12);
+    const cancelledIo =
+      version === 2 ? bytes.readUInt32BE(offset + 16) : undefined;
+    if (
+      closed !== opened ||
+      used > opened ||
+      retiredOnIoError > opened ||
+      (cancelledIo !== undefined && cancelledIo > retiredOnIoError)
+    )
+      throw new ProtocolError();
+    return Object.freeze({
+      opened,
+      used,
+      retiredOnIoError,
+      closed,
+      ...(cancelledIo === undefined ? {} : { cancelledIo }),
+    });
+  };
+  return Object.freeze({ serial: read(0), parallel: read(width) });
+}
+
+export function decodePrinterJobReady(bytes: Buffer) {
+  if (
+    bytes.length !== 24 ||
+    bytes.readUInt16BE() !== 1 ||
+    bytes.readUInt16BE(2) !== 0
+  )
+    throw new ProtocolError();
+  const sequence = bytes.readUInt32BE(4);
+  const nativeId = bytes.readBigUInt64BE(8);
+  const size = bytes.readBigUInt64BE(16);
+  if (!sequence || sequence > 64 || !nativeId || size > 1073741824n)
+    throw new ProtocolError();
+  return Object.freeze({ sequence, nativeId, size: Number(size) });
 }

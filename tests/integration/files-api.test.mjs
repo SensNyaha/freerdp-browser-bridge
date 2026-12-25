@@ -42,7 +42,10 @@ async function fixture(run, extra = {}) {
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, 'bridge-file-api-'));
   assert.equal(dirname(root), parent);
-  if (extra.privateRoot && process.platform === 'win32') {
+  // Windows mkdtemp does not establish the protected per-user owner/ACL used
+  // by the actual native recovery helper. Keep every fixture eligible for its
+  // normal crash/retirement cleanup rather than depending on graceful exit.
+  if (process.platform === 'win32') {
     await rmdir(root);
     const result = await exec(
       resolve(binaryDir, 'rdp-runtime-directory.exe'),
@@ -394,6 +397,141 @@ test(
     }),
 );
 test(
+  'HTTP: exact file and session quotas preserve committed bytes and allow explicit replacement',
+  { skip: !binaryDir, timeout: 20000 },
+  async () =>
+    fixture(
+      async ({ req, create, workers }) => {
+        const path = await create();
+        const upload = (name, size, byte = 1) =>
+          req('POST', path + '?name=' + name, Buffer.alloc(size, byte), {
+            'content-type': 'application/octet-stream',
+          });
+        const accepted = async (name, size, byte) => {
+          const response = await upload(name, size, byte);
+          assert.equal(response.status, 201, await response.clone().text());
+          return (await response.json()).fileId;
+        };
+        const refused = async (name, size, status, code) => {
+          const response = await upload(name, size, 9);
+          assert.equal(response.status, status, await response.clone().text());
+          assert.equal((await response.json()).code, code);
+        };
+        const verify = async (id, size, byte) => {
+          const response = await req('GET', path + '/' + id);
+          assert.equal(response.status, 200);
+          assert.deepEqual(
+            Buffer.from(await response.arrayBuffer()),
+            Buffer.alloc(size, byte),
+          );
+        };
+        const below = await accepted('same', 7, 7);
+        await refused('same', 1, 409, 'FILE_EXISTS');
+        await verify(below, 7, 7);
+        const beforeOverFile = workers[0].calls.length;
+        await refused('over-file', 9, 413, 'FILE_QUOTA_EXCEEDED');
+        assert.equal(workers[0].calls.length, beforeOverFile);
+        assert.equal((await req('DELETE', path + '/' + below)).status, 204);
+        const exactFile = await accepted('same', 8, 8);
+        assert.notEqual(exactFile, below);
+        const stale = await req('GET', path + '/' + below);
+        assert.equal(stale.status, 404);
+        await stale.arrayBuffer();
+        const belowTotal = await accepted('filler', 3, 3);
+        const beforeOverTotal = workers[0].calls.length;
+        await refused('over-total', 2, 413, 'FILE_QUOTA_EXCEEDED');
+        assert(
+          workers[0].calls
+            .slice(beforeOverTotal)
+            .some((call) => call.operation === 'begin-upload'),
+        );
+        const exactTotal = await accepted('last', 1, 2);
+        await refused('full', 1, 413, 'FILE_QUOTA_EXCEEDED');
+        await verify(exactFile, 8, 8);
+        await verify(belowTotal, 3, 3);
+        await verify(exactTotal, 1, 2);
+        const listing = await (await req('GET', path)).json();
+        assert.deepEqual(listing.entries.map((entry) => entry.name).sort(), [
+          'filler',
+          'last',
+          'same',
+        ]);
+      },
+      { files: { maxFileBytes: 8, maxTotalBytes: 12 } },
+    ),
+);
+
+test(
+  'HTTP: commit refusal after native writes preserves the destination and refunds staged quota',
+  { skip: !binaryDir, timeout: 20000 },
+  async () =>
+    fixture(
+      async ({ req, create, workers }) => {
+        const path = await create();
+        const limit = 131072;
+        const saved = Buffer.alloc(limit, 0x17);
+        const incoming = Buffer.alloc(limit, 0x35);
+        const upload = (name, data) =>
+          req('POST', path + '?name=' + name, data, {
+            'content-type': 'application/octet-stream',
+          });
+        const first = await upload('destination', saved);
+        assert.equal(first.status, 201);
+        const committed = await first.json();
+
+        const worker = workers[0];
+        const send = worker.fileCommand.bind(worker);
+        const completed = [];
+        worker.fileCommand = async (command) => {
+          const result = await send(command);
+          completed.push({
+            operation: command.operation,
+            status: result.status,
+            value: result.value,
+          });
+          return result;
+        };
+        const rejected = await upload('destination', incoming);
+        assert.equal(rejected.status, 409);
+        assert.equal((await rejected.json()).code, 'FILE_EXISTS');
+        assert.deepEqual(
+          completed
+            .filter((call) => call.operation !== 'write')
+            .map(({ operation, status }) => [operation, status]),
+          [
+            ['begin-upload', 'ok'],
+            ['commit', 'exists'],
+            ['abort', 'ok'],
+          ],
+        );
+        const writes = completed.filter((call) => call.operation === 'write');
+        assert(writes.length >= 2);
+        assert(writes.every((call) => call.status === 'ok'));
+        assert.equal(
+          writes.reduce((bytes, call) => bytes + call.value, 0n),
+          BigInt(limit),
+        );
+        assert.deepEqual(await (await req('GET', path)).json(), {
+          entries: [committed],
+        });
+        const original = await req('GET', path + '/' + committed.fileId);
+        assert.equal(original.status, 200);
+        assert.deepEqual(Buffer.from(await original.arrayBuffer()), saved);
+        const retry = await upload('fresh', incoming);
+        assert.equal(retry.status, 201, await retry.clone().text());
+        const fresh = await retry.json();
+        const downloaded = await req('GET', path + '/' + fresh.fileId);
+        assert.equal(downloaded.status, 200);
+        assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), incoming);
+        const full = await upload('full', Buffer.from([1]));
+        assert.equal(full.status, 413);
+        assert.equal((await full.json()).code, 'FILE_QUOTA_EXCEEDED');
+      },
+      { files: { maxFileBytes: 131072, maxTotalBytes: 262144, maxEntries: 2 } },
+    ),
+);
+
+test(
   'HTTP: chunked quota failure and peer disconnect remove staged upload; native quota is reusable',
   { skip: !binaryDir, timeout: 20000 },
   async () =>
@@ -424,6 +562,21 @@ test(
       );
       const busy = await req('GET', path);
       assert.equal(busy.status, 429);
+      await busy.arrayBuffer();
+      const concurrent = await req(
+        'POST',
+        path + '?name=concurrent',
+        Buffer.alloc(1),
+        {
+          'content-type': 'application/octet-stream',
+        },
+      );
+      assert.equal(concurrent.status, 429);
+      assert.equal((await concurrent.json()).code, 'FILE_BUSY');
+      assert.equal(
+        workers[0].calls.filter((c) => c.operation === 'begin-upload').length,
+        2,
+      );
       socket.destroy();
       await eventually(
         () =>
@@ -566,7 +719,6 @@ for (const transport of process.platform === 'linux'
         },
         {
           transport,
-          privateRoot: true,
           sessions: { maxSessions: 1, maxPerPrincipal: 1 },
           files: { nativeTimeoutMs: 200 },
         },

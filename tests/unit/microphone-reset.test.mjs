@@ -142,7 +142,7 @@ test('microphone reset HELLO extension: fixed version, legacy absence, dependenc
   );
   for (const at of [0, 1, 2, 3, 4, 5, 6, 7]) {
     const bytes = Buffer.from(extension);
-    bytes[at] ^= at === 7 ? 4 : 1;
+    bytes[at] ^= at === 4 ? 0x80 : at === 7 ? 4 : 1;
     assert.throws(
       () => decodeBuild(Buffer.concat([report(), bytes])),
       ProtocolError,

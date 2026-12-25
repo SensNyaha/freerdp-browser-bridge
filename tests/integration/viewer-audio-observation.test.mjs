@@ -1,3 +1,4 @@
+import { closeOwnedBrowser } from '../fixtures/browser-close.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -93,7 +94,7 @@ test(
       await assert.rejects(readViewerAudioObservation(page));
     } finally {
       testContext.signal.removeEventListener('abort', aborted);
-      await browser.close();
+      await closeOwnedBrowser(browser);
     }
   },
 );

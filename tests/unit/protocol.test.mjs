@@ -110,6 +110,259 @@ test('audio buffer: schema-9 golden selection, output dependency and legacy HELL
   );
 });
 
+test('TLS CONFIGURE schema 19 carries security level and server name with optional proxy', () => {
+  const settings = {
+    host: 'localhost',
+    username: 'u',
+    domain: '',
+    port: 3389,
+    width: 1024,
+    height: 768,
+    colorDepth: 32,
+    security: 2,
+    certificatePolicy: 1,
+    minimumTls: 2,
+    connectMs: 5000,
+    tcpAckMs: 1000,
+  };
+  const direct = encodeConnectionSettings({
+    ...settings,
+    serverName: 'rdp.example.test',
+    tlsSecurityLevel: 4,
+  });
+  assert.equal(direct.readUInt16BE(0), 19);
+  const suffix = Buffer.concat([
+    Buffer.alloc(6),
+    Buffer.from([4]),
+    Buffer.from('0010', 'hex'),
+    Buffer.from('rdp.example.test'),
+  ]);
+  assert.deepEqual(direct.subarray(direct.length - suffix.length), suffix);
+  assert.equal(
+    encodeConnectionSettings({ ...settings, tlsSecurityLevel: 2 }).readUInt16BE(
+      0,
+    ),
+    19,
+  );
+  const proxied = encodeConnectionSettings({
+    ...settings,
+    host: '127.0.0.1',
+    proxy: {
+      type: 'socks5',
+      host: 'proxy.example.test',
+      port: 1080,
+      auth: true,
+    },
+    serverName: 'rdp.example.test',
+    tlsSecurityLevel: 5,
+  });
+  assert.equal(proxied.readUInt16BE(0), 19);
+  const proxySuffix = Buffer.concat([
+    Buffer.from('020104380012', 'hex'),
+    Buffer.from('proxy.example.test'),
+    Buffer.from([5]),
+    Buffer.from('0010', 'hex'),
+    Buffer.from('rdp.example.test'),
+  ]);
+  assert.deepEqual(
+    proxied.subarray(proxied.length - proxySuffix.length),
+    proxySuffix,
+  );
+  for (const patch of [
+    { tlsSecurityLevel: -1 },
+    { tlsSecurityLevel: 6 },
+    { tlsSecurityLevel: 1.5 },
+    { serverName: '' },
+    { serverName: 'a..b' },
+    { serverName: '[::1]' },
+    { serverName: 'a\r\nb' },
+    { serverName: 'a'.repeat(254) },
+  ])
+    assert.throws(
+      () => encodeConnectionSettings({ ...settings, ...patch }),
+      ProtocolError,
+    );
+  const strings = [
+    '0.1.0',
+    'fixture',
+    '3.32.1',
+    '3.32.1',
+    'windows',
+    'x64',
+    'framed-pipes',
+  ].flatMap((text) => {
+    const value = Buffer.from(text),
+      length = Buffer.alloc(2);
+    length.writeUInt16BE(value.length);
+    return [length, value];
+  });
+  const report = Buffer.concat([Buffer.from('00011005', 'hex'), ...strings]);
+  const tls = decodeBuild(
+    Buffer.concat([report, Buffer.from('0001000001000000', 'hex')]),
+  ).capabilities;
+  assert.equal(tls.rdpTlsSecurityLevel, true);
+  assert.equal(tls.rdpServerName, undefined);
+  const serverName = decodeBuild(
+    Buffer.concat([report, Buffer.from('0001000002000000', 'hex')]),
+  ).capabilities;
+  assert.equal(serverName.rdpServerName, true);
+  assert.equal(serverName.rdpTlsSecurityLevel, undefined);
+  const validity = decodeBuild(
+    Buffer.concat([report, Buffer.from('0001000004000000', 'hex')]),
+  ).capabilities;
+  assert.equal(validity.certificateValidity, true);
+  assert.equal(validity.rdpServerName, undefined);
+  const withoutCore = Buffer.from(report);
+  withoutCore.writeUInt16BE(0x1001, 2);
+  const logs = decodeBuild(
+    Buffer.concat([report, Buffer.from('0001000008000000', 'hex')]),
+  ).capabilities;
+  assert.equal(logs.freeRdpLogging, true);
+  assert.equal(logs.certificateValidity, undefined);
+  const legacyLogs = decodeBuild(report).capabilities;
+  assert.equal(legacyLogs.freeRdpLogging, undefined);
+  assert.throws(
+    () =>
+      decodeBuild(
+        Buffer.concat([withoutCore, Buffer.from('0001000008000000', 'hex')]),
+      ),
+    ProtocolError,
+  );
+  assert.throws(
+    () =>
+      decodeBuild(
+        Buffer.concat([report, Buffer.from('0001000010000000', 'hex')]),
+      ),
+    ProtocolError,
+  );
+  assert.throws(
+    () =>
+      decodeBuild(
+        Buffer.concat([withoutCore, Buffer.from('0001000001000000', 'hex')]),
+      ),
+    ProtocolError,
+  );
+});
+
+test('FreeRDP diagnostic CONFIGURE schema 20 inherits schema 19 and bounds logs', () => {
+  const settings = {
+    host: 'localhost',
+    username: 'u',
+    domain: '',
+    port: 3389,
+    width: 1024,
+    height: 768,
+    colorDepth: 32,
+    security: 2,
+    certificatePolicy: 1,
+    minimumTls: 2,
+    connectMs: 5000,
+    tcpAckMs: 1000,
+  };
+  const diagnostics = {
+    freeRdpLogLevel: 'DEBUG',
+    freeRdpLogFilters: ['com.freerdp.core:TRACE', '*:OFF'],
+  };
+  const encoded = encodeConnectionSettings({
+    ...settings,
+    serverName: 'rdp.example.test',
+    tlsSecurityLevel: 4,
+    diagnostics,
+  });
+  assert.equal(encoded.readUInt16BE(0), 20);
+  const base19 = encodeConnectionSettings({
+    ...settings,
+    serverName: 'rdp.example.test',
+    tlsSecurityLevel: 4,
+  });
+  assert.equal(base19.readUInt16BE(0), 19);
+  const filters = diagnostics.freeRdpLogFilters;
+  const count = Buffer.alloc(2);
+  count.writeUInt16BE(filters.length);
+  const suffix = Buffer.concat([
+    Buffer.from([1]), // DEBUG
+    count,
+    ...filters.flatMap((filter) => {
+      const bytes = Buffer.from(filter, 'ascii');
+      const length = Buffer.alloc(2);
+      length.writeUInt16BE(bytes.length);
+      return [length, bytes];
+    }),
+  ]);
+  assert.deepEqual(
+    encoded,
+    Buffer.concat([Buffer.from([0, 20]), base19.subarray(2), suffix]),
+  );
+  const legacy = { ...settings, tlsSecurityLevel: 2 };
+  for (const omitted of [{}, { freeRdpLogFilters: [] }])
+    assert.equal(
+      encodeConnectionSettings({
+        ...legacy,
+        diagnostics: omitted,
+      }).readUInt16BE(0),
+      19,
+    );
+  assert.equal(
+    encodeConnectionSettings({
+      ...legacy,
+      diagnostics: { freeRdpLogLevel: 'OFF' },
+    }).readUInt16BE(0),
+    20,
+  );
+  const filterOnly = encodeConnectionSettings({
+    ...legacy,
+    diagnostics: { freeRdpLogFilters: ['*:ERROR'] },
+  });
+  assert.equal(filterOnly.readUInt16BE(0), 20);
+  const filterOnlyTail = Buffer.concat([
+    Buffer.from([6]), // OFF root level; filter can enable a named logger
+    Buffer.from('000100072a3a4552524f52', 'hex'),
+  ]);
+  assert.deepEqual(
+    filterOnly.subarray(filterOnly.length - filterOnlyTail.length),
+    filterOnlyTail,
+  );
+  const invalidFilters = [
+    '',
+    'a',
+    ':INFO',
+    'a:',
+    'a:info',
+    'a:BOGUS',
+    'a..b:INFO',
+    '.a:INFO',
+    'a.:INFO',
+    'a b:INFO',
+    'a,b:INFO',
+    'a/b:INFO',
+    'a:INFO:DEBUG',
+    'a'.repeat(251) + ':TRACE',
+  ];
+  for (const invalid of [
+    null,
+    [],
+    'INFO',
+    1,
+    { unknown: true },
+    { freeRdpLogLevel: 'info' },
+    { freeRdpLogLevel: 2 },
+    { freeRdpLogFilters: 'com.freerdp.core:TRACE' },
+    { freeRdpLogFilters: [1] },
+    { freeRdpLogFilters: Array(17).fill('*:INFO') },
+    ...invalidFilters.map((filter) => ({ freeRdpLogFilters: [filter] })),
+  ])
+    assert.throws(
+      () => encodeConnectionSettings({ ...legacy, diagnostics: invalid }),
+      ProtocolError,
+    );
+  assert.doesNotThrow(() =>
+    encodeConnectionSettings({
+      ...legacy,
+      diagnostics: { freeRdpLogFilters: ['a'.repeat(250) + ':TRACE'] },
+    }),
+  );
+});
+
 test('AVC IPC/RWB1 independent vectors, parameter sets, keyframe classification and allocation bounds', () => {
   const config = '0142c01effe100046742c01e01000468ce3c80';
   const payload = Buffer.from(
@@ -262,6 +515,75 @@ test('RWI1 golden network-order vector is independent of native serializer', () 
     packet.toString('hex'),
     '5257493100010001000000000102030405060708000000080001000100000000',
   );
+});
+
+test('printer cache private setup and drain controls enforce their negotiated envelope limits', () => {
+  assert.deepEqual(
+    [
+      Kind.PrinterCachePrepare,
+      Kind.PrinterCachePrepareResult,
+      Kind.PrinterCacheDrain,
+      Kind.PrinterCacheDrainResult,
+    ],
+    [58, 59, 60, 61],
+  );
+  for (const [kind, size] of [
+    [Kind.PrinterCachePrepare, 8],
+    [Kind.PrinterCachePrepareResult, 16],
+    [Kind.PrinterCacheDrain, 0],
+    [Kind.PrinterCacheDrainResult, 16],
+  ]) {
+    const payload = Buffer.alloc(size),
+      packet = encodePacket({ kind, requestId: 9n, payload });
+    assert.deepEqual(decodeHeader(packet.subarray(0, 24)), {
+      kind,
+      requestId: 9n,
+      length: size,
+    });
+    for (const badSize of [size === 0 ? 1 : size - 1, size + 1])
+      assert.throws(
+        () =>
+          encodePacket({
+            kind,
+            requestId: 9n,
+            payload: Buffer.alloc(badSize),
+          }),
+        ProtocolError,
+      );
+    assert.throws(
+      () => encodePacket({ kind, requestId: 0n, payload }),
+      ProtocolError,
+    );
+  }
+});
+
+test('printer resource sampling uses fixed private payloads and nonzero correlations', () => {
+  assert.deepEqual(
+    [Kind.PrinterResourceSample, Kind.PrinterResourceSnapshot],
+    [62, 63],
+  );
+  for (const [kind, size] of [
+    [Kind.PrinterResourceSample, 0],
+    [Kind.PrinterResourceSnapshot, 52],
+  ]) {
+    const payload = Buffer.alloc(size);
+    const packet = encodePacket({ kind, requestId: 9n, payload });
+    assert.deepEqual(decodeHeader(packet.subarray(0, 24)), {
+      kind,
+      requestId: 9n,
+      length: size,
+    });
+    for (const badSize of [size === 0 ? 1 : size - 1, size + 1])
+      assert.throws(
+        () =>
+          encodePacket({ kind, requestId: 9n, payload: Buffer.alloc(badSize) }),
+        ProtocolError,
+      );
+    assert.throws(
+      () => encodePacket({ kind, requestId: 0n, payload }),
+      ProtocolError,
+    );
+  }
 });
 
 test('build IPC: video quality capability preserves old peers and requires the native connection core', () => {
@@ -475,7 +797,7 @@ test('connection IPC: independent golden settings, byte limits and no legacy sec
     );
   for (const [kind, length] of [
     [Kind.Configure, 16385],
-    [Kind.Secret, 4097],
+    [Kind.Secret, 4611],
     [Kind.State, 7],
     [Kind.Certificate, 41],
     [Kind.CertificateDecision, 40],

@@ -1,3 +1,4 @@
+import { closeOwnedBrowser } from '../fixtures/browser-close.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -427,7 +428,7 @@ for (const [codec, mode] of ['pcm', 'opus'].flatMap((codec) =>
       } finally {
         worker.release?.();
         await page?.close();
-        await browser?.close();
+        await closeOwnedBrowser(browser);
         staticServer.closeAllConnections();
         await new Promise((done) => staticServer.close(done));
         await server?.close();

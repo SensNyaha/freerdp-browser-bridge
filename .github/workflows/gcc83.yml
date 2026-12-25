@@ -46,6 +46,7 @@ jobs:
         run: >-
           docker run --rm --init --platform linux/amd64 --network none
           --cpus 2 --memory 4g --pids-limit 256 --cap-drop ALL
+          --cap-add SETUID --cap-add SETGID
           --security-opt no-new-privileges
           bridge-gcc83-foundation:${{ github.sha }}
       - name: Actual bounded filesystem full and quota settlement

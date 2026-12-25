@@ -14,23 +14,43 @@ void increment(std::uint64_t &value) noexcept {
   if (value != (std::numeric_limits<std::uint64_t>::max)()) ++value;
 }
 void wipe(const BorrowedWrite &item) noexcept { std::fill_n(item.data, item.capacity, std::uint8_t{0}); }
-bool static_drives_only(const rdpSettings &settings) noexcept {
+bool static_devices_only(const rdpSettings &settings, DeviceTypes selected) noexcept {
   const auto count = freerdp_settings_get_uint32(&settings, FreeRDP_DeviceCount);
-  if (count > 32) return false;
+  if (count > 48) return false;
+  unsigned drives = 0, printers = 0, serial = 0, parallel = 0;
   for (UINT32 i = 0; i < count; ++i) {
     const auto *device = static_cast<const RDPDR_DEVICE *>(freerdp_settings_get_pointer_array(&settings, FreeRDP_DeviceArray, i));
-    if (!device || device->Type != RDPDR_DTYP_FILESYSTEM) return false;
-    const auto *drive = reinterpret_cast<const RDPDR_DRIVE *>(device);
-    if (drive->automount || !drive->Path || std::strcmp(drive->Path, "*") == 0 ||
-        std::strcmp(drive->Path, "DynamicDrives") == 0) return false;
+    if (!device) return false;
+    if (device->Type == RDPDR_DTYP_FILESYSTEM) {
+      if (!selected.drives || ++drives > 32) return false;
+      const auto *drive = reinterpret_cast<const RDPDR_DRIVE *>(device);
+      if (drive->automount || !drive->Path || std::strcmp(drive->Path, "*") == 0 ||
+          std::strcmp(drive->Path, "DynamicDrives") == 0) return false;
+    } else if (device->Type == RDPDR_DTYP_PRINT) {
+      if (!selected.printers || ++printers > 16) return false;
+    } else if (device->Type == RDPDR_DTYP_SERIAL) {
+      if (!selected.serial || ++serial > 16) return false;
+      const auto *port = reinterpret_cast<const RDPDR_SERIAL *>(device);
+      if (!device->Name || !*device->Name || port->Path || port->Driver || port->Permissive)
+        return false;
+    } else if (device->Type == RDPDR_DTYP_PARALLEL) {
+      if (!selected.parallel || ++parallel > 16) return false;
+      const auto *port = reinterpret_cast<const RDPDR_PARALLEL *>(device);
+      if (!device->Name || !*device->Name || port->Path) return false;
+    } else return false;
   }
-  return true;
+  return selected.serial == (serial != 0) && selected.parallel == (parallel != 0);
 }
 } // namespace
 std::uint64_t StaticGate::monotonic_ms() { return GetTickCount64(); }
-StaticGate::StaticGate(rdpContext &context, Clock clock)
-    : context_(context), clock_(clock), thread_(std::this_thread::get_id()) {
+StaticGate::StaticGate(rdpContext &context, Clock clock) : StaticGate(context, DeviceTypes{}, clock) {}
+StaticGate::StaticGate(rdpContext &context, DeviceTypes selected, Clock clock)
+    : context_(context), clock_(clock), thread_(std::this_thread::get_id()), device_types_(selected) {
   if (!clock) throw std::invalid_argument("Invalid drive channel clock");
+}
+bool StaticGate::supports(DeviceTypes selected) const noexcept {
+  return selected.drives == device_types_.drives && selected.printers == device_types_.printers &&
+         selected.serial == device_types_.serial && selected.parallel == device_types_.parallel;
 }
 StaticGate::~StaticGate() {
   if (registered_ && !host_terminated_.load()) std::terminate();
@@ -39,8 +59,29 @@ bool StaticGate::on_thread() const noexcept { return thread_ == std::this_thread
 bool StaticGate::ready_for(const rdpContext &context) const noexcept {
   return on_thread() && &context == &context_ && !attempted_ && !retiring_ && !failed_.load();
 }
+bool StaticGate::defer_devices() noexcept {
+  if (!ready_for(context_) || !device_types_.printers || device_binding_pending_ || !context_.settings ||
+      !static_devices_only(*context_.settings, DeviceTypes{device_types_.drives}))
+    return false;
+  device_binding_pending_ = true;return true;
+}
+bool StaticGate::device_binding_open(const rdpContext &context) const noexcept {
+  return on_thread() && &context == &context_ && device_binding_pending_ && registered_ &&
+         !installing_ && !connected_ && !disconnected_ && !retiring_ && !retired_ &&
+         !host_terminated_.load() && !failed_.load() && !busy_ && !writing_ && !closing_ && !completing_;
+}
+bool StaticGate::attach_devices() noexcept {
+  if (!device_binding_open(context_) || !context_.settings ||
+      !static_devices_only(*context_.settings, device_types_)) return false;
+  device_binding_pending_ = false;return true;
+}
 void StaticGate::fail() noexcept {
-  if (!failed_.exchange(true)) setChannelError(&context_, ERROR_INVALID_DATA, "Invalid managed drive channel lifecycle or budget");
+  // A foreign-thread callback may revoke admission. Negotiation state
+  // belongs to the owner thread and the failure latch is permanent.
+  if (!failed_.exchange(true)) setChannelError(&context_, ERROR_INVALID_DATA, "Invalid managed RDPDR channel lifecycle or budget");
+  // Publish revocation after the latch. write() checks the latch after
+  // storing admission, so a concurrent failure always wins.
+  ports_announced_.store(false);
 }
 std::optional<StaticGateStats> StaticGate::stats() const noexcept {
   if (!on_thread()) return {};
@@ -74,7 +115,8 @@ BOOL StaticGate::install(CHANNEL_ENTRY_POINTS_FREERDP_EX *host, LPVOID handle,
       freerdp_settings_get_bool(context_.settings, FreeRDP_AsyncChannels) ||
       freerdp_settings_get_bool(context_.settings, FreeRDP_AsyncUpdate) ||
       freerdp_settings_get_bool(context_.settings, FreeRDP_AutoReconnectionEnabled) ||
-      !static_drives_only(*context_.settings)) return FALSE;
+      !static_devices_only(*context_.settings, device_binding_pending_
+          ? DeviceTypes{device_types_.drives} : device_types_)) return FALSE;
   attempted_ = installing_ = true;handle_ = handle;host_ = wrapped_ = *host;
   wrapped_.pExtendedData = nullptr; // No arbitrary addin argv/device backend selection.
   wrapped_.pVirtualChannelInitEx = init;wrapped_.pVirtualChannelOpenEx = open;
@@ -148,9 +190,24 @@ UINT VCAPITYPE StaticGate::write(LPVOID opaque, DWORD handle, LPVOID data, ULONG
     self->fail();return ERROR_INVALID_DATA;
   }
   if (stream->pool) self->pool_ = stream->pool;
-  if (size >= 4 && !restrict_capabilities({static_cast<BYTE *>(data), size})) {
+  if (size >= 4 && !restrict_capabilities({static_cast<BYTE *>(data), size}, self->device_types_)) {
     self->fail();return ERROR_INVALID_DATA;
   }
+  const auto *packet = static_cast<const BYTE *>(data);
+  const bool ports = self->device_types_.serial || self->device_types_.parallel;
+  const auto word = [&](std::size_t n) { return UINT32(packet[n]) | UINT32(packet[n + 1]) << 8U; };
+  const auto kind = ports && size >= 4 && word(0) == RDPDR_CTYP_CORE ? word(2) : 0U;
+  // Windows can restart RDPDR during logon. A prior capability exchange
+  // cannot authorize IO after a fresh client announce reply.
+  if (kind == PAKID_CORE_CLIENTID_CONFIRM || kind == PAKID_CORE_CLIENT_CAPABILITY)
+    self->ports_announced_ = self->ports_negotiated_ = false;
+  const bool announcing = kind == PAKID_CORE_DEVICELIST_ANNOUNCE;
+  if (announcing && (!self->ports_negotiated_ || size < 8)) {
+    self->fail();return ERROR_INVALID_DATA;
+  }
+  // A pre-logon list can be empty. Capture the count before handing off
+  // the SDK stream, as inline completion may wipe and release its storage.
+  const bool nonempty = announcing && (word(4) || word(6));
   try { ticket = self->budget_.admit(token, static_cast<BYTE *>(data), size, self->clock_(), Stream_Capacity(stream)); }
   catch (...) { self->fail();return ERROR_INTERNAL_ERROR; }
   if (!ticket) { increment(self->counters_.refusals);self->fail();return ERROR_NOT_ENOUGH_MEMORY; }
@@ -164,6 +221,14 @@ UINT VCAPITYPE StaticGate::write(LPVOID opaque, DWORD handle, LPVOID data, ULONG
     self->writing_ = false;self->fail();return CHANNEL_RC_OK;
   }
   self->writing_ = false;
+  if (result == CHANNEL_RC_OK) {
+    if (!self->failed_.load()) {
+      if (kind == PAKID_CORE_CLIENT_CAPABILITY) self->ports_negotiated_ = true;
+      if (announcing) self->ports_announced_.store(nonempty);
+    }
+    // Order against fail(): a latched failure always wins over admission.
+    if (self->failed_.load()) self->ports_announced_.store(false);
+  }
   if (result != CHANNEL_RC_OK) {
     increment(self->counters_.refusals);self->fail();
     const auto item = self->budget_.refused(*ticket);
@@ -187,6 +252,7 @@ void StaticGate::complete(BorrowedWrite item, UINT event) noexcept {
 void StaticGate::disconnect() noexcept {
   if (!connected_ || disconnected_) return;
   disconnected_ = true;
+  ports_announced_ = ports_negotiated_ = false;
   busy_ = true;
   try { if (delegate_init_) delegate_init_(delegate_user_, this, CHANNEL_EVENT_DISCONNECTED, nullptr, 0); }
   catch (...) { fail(); }
@@ -238,12 +304,16 @@ void VCAPITYPE StaticGate::init_event(LPVOID opaque, LPVOID handle, UINT event, 
     if (self->initialized_ || self->connected_) { self->fail();return; }
     self->initialized_ = true;
   } else if (event == CHANNEL_EVENT_CONNECTED) {
-    if (!self->initialized_ || self->connected_ || self->disconnected_) { self->fail();return; }
+    if (!self->initialized_ || self->connected_ || self->disconnected_ ||
+        self->device_binding_pending_ || !self->context_.settings ||
+        !static_devices_only(*self->context_.settings, self->device_types_)) { self->fail();return; }
     self->connected_ = true;
+    self->installing_devices_ = true;
   }
   self->busy_ = true;
   try { self->delegate_init_(self->delegate_user_, self, event, data, size); }
   catch (...) { self->fail(); }
+  self->installing_devices_ = false;
   self->busy_ = false;
 }
 void VCAPITYPE StaticGate::open_event(LPVOID opaque, DWORD handle, UINT event, LPVOID data,

@@ -1,3 +1,4 @@
+import { closeOwnedBrowser } from '../fixtures/browser-close.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
@@ -528,7 +529,7 @@ for (const [codec, mode] of [
           })
           .catch(() => {});
         await page?.close();
-        await browser?.close();
+        await closeOwnedBrowser(browser);
         if (sessionId)
           await server.inject({
             method: 'DELETE',

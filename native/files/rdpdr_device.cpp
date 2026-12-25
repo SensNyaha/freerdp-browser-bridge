@@ -2,7 +2,11 @@
 #include "rdpdr_wire.hpp"
 #include "rdpdr_static.hpp"
 #include "drive_descriptor.hpp"
+#include "../ports/rdpdr_device.hpp"
 #include "../compat/bit.hpp"
+#ifdef BRIDGE_WITH_CHECKED_PRINTER_DEVICE
+#include "../printers/rdpdr_device.hpp"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -37,6 +41,8 @@ static_assert(IRP_MJ_CREATE == 0 && IRP_MJ_CLOSE == 2 && IRP_MJ_READ == 3 && IRP
 static_assert(managed_io_mask == (RDPDR_IRP_MJ_CREATE | RDPDR_IRP_MJ_CLOSE | RDPDR_IRP_MJ_READ |
     RDPDR_IRP_MJ_WRITE | RDPDR_IRP_MJ_QUERY_VOLUME_INFORMATION | RDPDR_IRP_MJ_QUERY_INFORMATION |
     RDPDR_IRP_MJ_SET_INFORMATION | RDPDR_IRP_MJ_DIRECTORY_CONTROL));
+static_assert(0x9dU == (RDPDR_IRP_MJ_CREATE | RDPDR_IRP_MJ_CLOSE | RDPDR_IRP_MJ_READ |
+    RDPDR_IRP_MJ_WRITE | RDPDR_IRP_MJ_DEVICE_CONTROL));
 static_assert(WRITE_DAC == 0x00040000U && WRITE_OWNER == 0x00080000U && ACCESS_SYSTEM_SECURITY == 0x01000000U);
 static_assert(FileBasicInformation == 4 && FileStandardInformation == 5 && FileAttributeTagInformation == 35 &&
               FileDirectoryInformation == 1 && FileFullDirectoryInformation == 2 &&
@@ -233,14 +239,74 @@ Provider::~Provider() {
   if (bound_) { (void)close();if (bound_) std::terminate(); }
 }
 UINT Provider::bind(rdpContext &context, Registration &registration, StaticGate *gate) noexcept {
-  if (bound_ || !registration.for_context(context) || !registration.released() ||
-      (gate && !gate->ready_for(context))) return ERROR_INVALID_STATE;
+  return bind(context, &registration, nullptr, gate);
+}
+UINT Provider::bind(rdpContext &context, Registration *drives,
+                    ::bridge::printers::rdpdr::Registration *printers, StaticGate *gate) noexcept {
+  return bind_impl(context, drives, printers, gate, false);
+}
+UINT Provider::bind_deferred_printers(rdpContext &context, Registration *drives, StaticGate &gate,
+                                      ::bridge::ports::rdpdr::Registration *ports) noexcept {
+  return bind_impl(context, drives, nullptr, &gate, true, ports);
+}
+UINT Provider::bind_ports(rdpContext &context, Registration *drives,
+                          ::bridge::ports::rdpdr::Registration &ports, StaticGate &gate) noexcept {
+  return bind_impl(context, drives, nullptr, &gate, false, &ports);
+}
+UINT Provider::bind_impl(rdpContext &context, Registration *drives,
+                         ::bridge::printers::rdpdr::Registration *printers, StaticGate *gate, bool deferred,
+                         ::bridge::ports::rdpdr::Registration *ports) noexcept {
+  const DeviceTypes roles{drives != nullptr, printers != nullptr || deferred,
+                          ports && ports->serial(), ports && ports->parallel()};
+  if (bound_ || (!drives && !printers && !deferred && !ports) ||
+      (ports && (!gate || !ports->ready_for(context))) ||
+      (drives && (!drives->for_context(context) || !drives->released())) ||
+      (gate && (!gate->ready_for(context) || !gate->supports(roles))))
+    return ERROR_INVALID_STATE;
+#ifdef BRIDGE_WITH_CHECKED_PRINTER_DEVICE
+  if (printers && (!printers->for_context(context) || !printers->released() ||
+                   printers->snapshot().stopping || printers->snapshot().failed)) return ERROR_INVALID_STATE;
+#else
+  if (printers || deferred) return ERROR_NOT_SUPPORTED;
+#endif
   Provider *empty = nullptr;
   if (!active_.compare_exchange_strong(empty, this)) return ERROR_INVALID_STATE;
   const auto result = scope_.bind(context, load);
   if (result != CHANNEL_RC_OK) { active_.store(nullptr);return result; }
-  registration_ = &registration;gate_ = gate;thread_ = std::this_thread::get_id();bound_ = true;
+  // A deferred printer registration requires a drive-only collection.
+  // Add the ports after its verified cache handoff, before CONNECTED.
+  if (ports && !deferred) {
+    const auto rc = ports->configure_settings(gate->ports_announced_);
+    if (rc != CHANNEL_RC_OK) {
+      (void)scope_.close();active_.store(nullptr);return rc;
+    }
+  }
+  if (deferred && (!gate || !gate->defer_devices())) {
+    (void)scope_.close();active_.store(nullptr);return ERROR_INVALID_STATE;
+  }
+  context_ = &context;deferred_printers_ = deferred;
+  registration_ = drives;printers_ = printers;ports_ = ports;gate_ = gate;
+  thread_ = std::this_thread::get_id();bound_ = true;
   return CHANNEL_RC_OK;
+}
+UINT Provider::attach_printers(::bridge::printers::rdpdr::Registration &printers) noexcept {
+#ifdef BRIDGE_WITH_CHECKED_PRINTER_DEVICE
+  if (!bound_ || !deferred_printers_ || printers_ || !context_ || !gate_ || !channel_attempted_ ||
+      thread_ != std::this_thread::get_id() || entering_ || loading_ || active_.load() != this ||
+      !scope_.active() || !gate_->device_binding_open(*context_) || !printers.for_context(*context_) ||
+      !printers.released() || printers.snapshot().stopping || printers.snapshot().failed) return ERROR_INVALID_STATE;
+  entering_ = true;
+  auto result = printers.configure_settings();
+  if (result == CHANNEL_RC_OK && ports_)
+    result = ports_->configure_settings(gate_->ports_announced_);
+  const bool attached = result == CHANNEL_RC_OK && gate_->attach_devices();
+  if (attached) printers_ = &printers;
+  else gate_->fail(); // A partial settings mutation cannot be retried or connected.
+  entering_ = false;
+  return attached ? CHANNEL_RC_OK : (result == CHANNEL_RC_OK ? ERROR_INVALID_STATE : result);
+#else
+  (void)printers;return ERROR_NOT_SUPPORTED;
+#endif
 }
 PVIRTUALCHANNELENTRY Provider::load(LPCSTR name, LPCSTR subsystem, LPCSTR type, DWORD flags) noexcept {
   auto *self = active_.load();
@@ -261,7 +327,10 @@ PVIRTUALCHANNELENTRY Provider::load(LPCSTR name, LPCSTR subsystem, LPCSTR type, 
     self->channel_delegate_ = ::bridge::compat::bit_cast<PVIRTUALCHANNELENTRYEX>(delegated);
     return ::bridge::compat::bit_cast<PVIRTUALCHANNELENTRY>(static_cast<PVIRTUALCHANNELENTRYEX>(channel_entry));
   }
-  if (name && std::strcmp(name, "drive") == 0) {
+  const bool serial = name && std::strcmp(name, "serial") == 0;
+  const bool parallel = name && std::strcmp(name, "parallel") == 0;
+  if (name && (std::strcmp(name, "drive") == 0 || std::strcmp(name, "printer") == 0 ||
+               serial || parallel)) {
     // Refuse using the ABI requested by the selector. Returning a Win32 error
     // through a BOOL channel entry would incorrectly look like success.
     if (flags & FREERDP_ADDIN_CHANNEL_DYNAMIC)
@@ -272,8 +341,14 @@ PVIRTUALCHANNELENTRY Provider::load(LPCSTR name, LPCSTR subsystem, LPCSTR type, 
     const bool selector = !subsystem && type && std::strcmp(type, "DeviceServiceEntry") == 0 && flags == 0;
     // A non-null denial prevents the SDK's dynamic-library fallback, including
     // foreign threads, mismatched selectors and callbacks after retirement.
-    return ::bridge::compat::bit_cast<PVIRTUALCHANNELENTRY>(
-        static_cast<PDEVICE_SERVICE_ENTRY>(allowed && selector ? enter : denied));
+    PDEVICE_SERVICE_ENTRY entry = denied;
+    if (allowed && selector) {
+      if (std::strcmp(name, "drive") == 0 && self->registration_) entry = enter;
+      else if (std::strcmp(name, "printer") == 0 && self->printers_) entry = enter_printer;
+      else if (serial && self->ports_ && self->ports_->serial()) entry = enter_port<true>;
+      else if (parallel && self->ports_ && self->ports_->parallel()) entry = enter_port<false>;
+    }
+    return ::bridge::compat::bit_cast<PVIRTUALCHANNELENTRY>(entry);
   }
   if (!allowed || !self->scope_.previous()) return nullptr;
   self->loading_ = true;
@@ -298,10 +373,34 @@ UINT VCAPITYPE Provider::dynamic_denied(IDRDYNVC_ENTRY_POINTS *) noexcept { retu
 UINT VCAPITYPE Provider::enter(PDEVICE_SERVICE_ENTRY_POINTS points) noexcept {
   auto *self = active_.load();
   if (!self || !self->bound_ || self->thread_ != std::this_thread::get_id() ||
-      self->entering_ || self->loading_ || !self->scope_.active()) return ERROR_INVALID_STATE;
+      self->entering_ || self->loading_ || !self->scope_.active() || !self->registration_) return ERROR_INVALID_STATE;
   self->entering_ = true;
   const auto result = self->registration_->install(points);
   self->entering_ = false;return result;
+}
+UINT VCAPITYPE Provider::enter_printer(PDEVICE_SERVICE_ENTRY_POINTS points) noexcept {
+#ifdef BRIDGE_WITH_CHECKED_PRINTER_DEVICE
+  auto *self = active_.load();
+  if (!self || !self->bound_ || self->thread_ != std::this_thread::get_id() ||
+      self->entering_ || self->loading_ || !self->scope_.active() || !self->printers_) return ERROR_INVALID_STATE;
+  self->entering_ = true;
+  const auto result = self->printers_->install(points);
+  self->entering_ = false;return result;
+#else
+  (void)points;return ERROR_NOT_SUPPORTED;
+#endif
+}
+template<bool Serial>
+UINT VCAPITYPE Provider::enter_port(PDEVICE_SERVICE_ENTRY_POINTS points) noexcept {
+  auto *self = active_.load();
+  if (!self || !self->bound_ || self->thread_ != std::this_thread::get_id() ||
+      self->entering_ || self->loading_ || !self->scope_.active() || !self->ports_ ||
+      !self->gate_ || !self->gate_->installing_devices_) return ERROR_INVALID_STATE;
+  self->entering_ = true;
+  using Kind = ::bridge::ports::rdpdr::Kind;
+  const auto result = self->ports_->install(Serial ? Kind::serial : Kind::parallel, points);
+  self->entering_ = false;
+  return result;
 }
 UINT Provider::close() noexcept {
   if (!bound_) return CHANNEL_RC_OK;
@@ -309,7 +408,8 @@ UINT Provider::close() noexcept {
       active_.load() != this || !scope_.top()) return ERROR_INVALID_STATE;
   const auto result = scope_.close();
   if (scope_.bound()) return result;
-  bound_ = false;registration_ = nullptr;gate_ = nullptr;channel_delegate_ = nullptr;
+  bound_ = false;context_ = nullptr;deferred_printers_ = false;
+  registration_ = nullptr;printers_ = nullptr;ports_ = nullptr;gate_ = nullptr;channel_delegate_ = nullptr;
   active_.store(nullptr);return result;
 }
 UINT16 ReceiveGuard::resolve_channel(freerdp *instance) { return freerdp_channels_get_id_by_name(instance, "rdpdr"); }

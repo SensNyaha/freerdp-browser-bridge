@@ -1,5 +1,15 @@
 # RWI1 foundation wire contract
 
+Current update — iteration 502: private HELLO extension bit 134217728 adds
+`freeRdpLogging`, requiring `connectCore`. CONFIGURE schema 20 inherits schema
+19 and appends a canonical log level and up to 16 bounded `logger:LEVEL` filters.
+Node only sends it for effective `diagnostics` settings; older workers refuse
+before CONFIGURE/SECRET. Native WLog callback records are bounded and redacted
+before private stderr emission; Node optionally forwards only valid
+`BRIDGE_LOG:<LEVEL>:<text>` lines to host callbacks. Default logging is OFF and
+public session snapshots/events/metrics never receive these records. [Wire
+contract](../PROTOCOL.md#6-worker-ipc).
+
 Current host resource sampling — iteration 378: optional HELLO schema-1
 extension bit 128 adds `processResourceBatch: true` on Windows, including
 foundation workers without FreeRDP. It advertises the colocated private
@@ -84,7 +94,7 @@ are fatal protocol errors. Request IDs correlate exactly one request/reply; repl
 | SHUTDOWN | 5 | empty |
 | SHUTDOWN_ACK | 6 | empty |
 | ERROR | 7 | u32 errorCode: 2 incompatible negotiation, 3 invalid lifecycle state, 4 media encode failure, 5 media/input not connected, 6 input queue/contact capacity full, 8 input paused during display transition, 9 Unicode input not negotiated, 10 touch unavailable, 11 invalid touch transition |
-| CONFIGURE | 8 | connection schemas v1..v12; maximum 2048 bytes; [IP selection](IP_SETTINGS.md), [appearance projection](RDP_PERFORMANCE_SETTINGS.md), [private input opt-in](MICROPHONE_WORKER.md) |
+| CONFIGURE | 8 | connection schemas v1..v20; 2,048 bytes for v1..v14 and 16,384 bytes for v15..v20; [IP selection](IP_SETTINGS.md), [appearance projection](RDP_PERFORMANCE_SETTINGS.md), [private input opt-in](MICROPHONE_WORKER.md), [FreeRDP diagnostic logging](../PROTOCOL.md#6-worker-ipc) |
 | CONFIGURE_ACK | 9 | empty |
 | SECRET | 10 | canonical UTF-8 password, no NUL, 0..4096 bytes |
 | SECRET_ACK | 11 | empty |
@@ -187,6 +197,9 @@ with exit code 2 and a fixed diagnostic; input bytes are never interpolated into
 
 Current tested Windows transport is inherited anonymous stdin/stdout pipes; stdout contains
 only complete RWI1 records. stderr is separate and drained without forwarding raw diagnostics.
+For linked workers with schema-20 diagnostics, stderr is still separate from RWI1: only the
+fixed `BRIDGE_LOG:<LEVEL>:<text>` records are parsed (bounded per line) and may reach optional
+host-only WorkerProcess/SessionManager callbacks; all other stderr text is discarded.
 The same stream parser supports fragmented and coalesced records. Header validation happens
 before allocation; there is at most one 24-byte header and one bounded body in the parser.
 Node has a default cap of 32 pending requests and 64 KiB stream write backlog. Heartbeats are

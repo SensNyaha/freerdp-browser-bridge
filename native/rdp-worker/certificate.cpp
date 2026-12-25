@@ -43,6 +43,11 @@ CertificateCheck check_certificate(::bridge::compat::span<const std::uint8_t> pe
     throw std::runtime_error("Certificate fingerprint failed");
   if (X509_verify_cert(verify.get()) != 1)
     result.flags |= 1;
+  const auto *not_before = X509_get0_notBefore(leaf.get());
+  const auto *not_after = X509_get0_notAfter(leaf.get());
+  if (!not_before || !not_after || X509_cmp_current_time(not_before) > 0 ||
+      X509_cmp_current_time(not_after) < 0)
+    result.flags |= 4;
   // X509_check_ip_asc distinguishes an IP literal from a DNS name.
   const auto ip = X509_check_ip_asc(leaf.get(), host.c_str(), 0);
   const bool name_matches =
