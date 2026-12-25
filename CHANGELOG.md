@@ -4,6 +4,141 @@ Product release versions follow [the version policy](docs/VERSIONING.md).
 
 ## Unreleased
 
+Scoped `v0.8.0` release preparation is in development on
+`feature/host-port-service` and candidate `release/0.8.0`. Candidate scope,
+residual experimental Stage 8 paths, exclusions and required gates are recorded
+in [RELEASE_0_8_0.md](docs/RELEASE_0_8_0.md). Iteration 505 freezes that scope
+and records CON-03 independent proxy-profile and CON-05 live
+authentication-refusal limits explicitly without closing their V1 gates. The
+standalone upgrade predecessor is explicitly **v0.7.0**; seed/manifest tooling
+and tests cover 0.8.0 while unknown future minors still refuse. Iteration 506
+aligns the ten manifests, CMake and both standalone locks at **0.8.0** on the
+unpublished release branch, binding exact locally built 0.8.0 npm/runtime
+archives from clean source `e3dc8df` (not public). No tag or publication has
+been made. [Iteration 503](docs/ITERATION_503.md),
+[Iteration 504](docs/ITERATION_504.md),
+[Iteration 505](docs/ITERATION_505.md), [Iteration 506](docs/ITERATION_506.md),
+[Iteration 507](docs/ITERATION_507.md), [Iteration 508](docs/ITERATION_508.md),
+[Iteration 509](docs/ITERATION_509.md).
+
+Printer-cache worker binding is in development on `feature/host-printer-cache`.
+Linux CUPS and Windows Winspool are bound to the private cache handoff after
+verified TLS identity. This does not advertise physical printing; RDPDR print
+jobs, real OS spooling, resource accounting and platform/driver acceptance remain
+open. Product versions stay at 0.7.0 until the feature passes its release gates.
+
+A browser-spool virtual printer is in development on
+`feature/browser-spool-printer`. Completed jobs are retained in the private
+session file store and exposed to the authenticated session owner through
+`printer.job.ready`, job listing and streaming download. The live Windows
+generic-driver, download-ownership, limits and recovery gates remain open.
+Product versions stay at 0.7.0.
+
+Host serial and parallel redirection is in development on
+`feature/host-port-service`. The guarded FreeRDP provider routes requests
+to pre-bound devices. A Linux PTY test covers binary IO over the pinned
+RDPDR client channel with a simulated server. Linux serial admission walks
+trusted paths without following symlinks, requires a terminal and holds an
+exclusive lock. Linked Linux workers now admit allowlisted serial descriptors
+and advertise `hostPorts` in HELLO and the CLI. Serial ports can coexist
+with deferred printers when the announced names are distinct. Ending a
+session releases the terminal even if the worker remains alive after TLS
+rejection. Linked Windows workers now admit exclusive COM devices from the
+deployment allowlist. Windows and Linux support baud and line settings with
+driver readback. A manual Windows COM loopback probe is available in test
+builds. Linked Linux workers now admit canonical `/dev/parport0` through
+`/dev/parport15` ppdev devices with exclusive claims, bounded transfers and a
+stalled-call watchdog, and advertise `hostParallel` in HELLO and the CLI.
+Windows workers still refuse parallel selections. A refused host-port
+`CONFIGURE` now returns fixed Error code 12, which Node maps to
+`RDP_SETTING_NOT_IMPLEMENTED` without carrying paths or aliases. Windows COM
+synchronous driver calls and Linux tty admission/termios calls are bounded by
+a two-second fail-stop watchdog that exits with status 205 if a call cannot
+return. A local Windows 10 VM with an emulated com0com `COM10`/`COM11` pair
+passes the foundation COM loopback echo probe, the non-echo refusal and the
+COM test binary including stalled-call child exits. Local Astra Linux 1.7.4
+and RED OS 7.3 VM runs of the GCC 8.3 linked binaries pass 55/55 executed
+foundation cases per VM (`compiler-policy-tests` skipped), linked worker
+capabilities and the Node 24 host-port integration with a real Linux PTY
+(3/3 per VM); an explicit marker-mode fixture fix covers RED OS `umask 0002`.
+Physical devices, real driver latency, remote application IO, native platform
+toolchains and platform acceptance remain open.
+
+Explicit HTTP CONNECT and SOCKS5 RDP proxy routes are in development on
+`feature/host-port-service`. The worker negotiates authenticated and IPv6
+tunnels over the pinned FreeRDP transport layer, disables ambient proxy
+selection on every route, keeps RDP certificate checks bound to the configured
+endpoint, and clears proxy credentials after connection attempts. Linked
+Windows and GCC 8.3 Linux tests, live Astra Linux 1.7.4 and RED OS 7.3 XRDP
+frames, and headless Edge JPEG/H.264 rendering through authenticated proxies
+pass. Independently deployed proxy profiles and exact platform releases remain
+open.
+
+Explicit OpenSSL TLS security levels 0..5 (`security.tlsSecurityLevel`) and
+certificate server names (`target.serverName`) are in development on
+`feature/rdp-tls-settings`. Capability-gated CONFIGURE schema 19 maps both
+fields through the pinned FreeRDP settings and validates them before worker
+startup; older workers are refused before CONFIGURE/SECRET. Windows linked
+CTest, GCC 8.3 wire/compiler checks, a linked TLS fixture and live Astra Linux
+1.7.4 and RED OS 7.3 XRDP checks pass for hostname matching and refusal at a
+higher security level. Remaining timeout/retry/logging settings and wider live
+profiles stay open.
+
+Persistent certificate trust is in development on `feature/certificate-trust`.
+A trusted-host `CertificateTrustStore` (including a bounded private-file
+`DirectoryCertificateTrustStore`) can remember an explicitly accepted exact
+fingerprint via `certificate.response` with `remember: true`; prompt-mode
+reconnect auto-accepts only the stored name-valid identity, rejects changed
+fingerprints with `RDP_CERTIFICATE_CHANGED`, rejects wrong-name and expired
+certificates, and removal restores the ordinary first-connection prompt.
+Windows linked, GCC 8.3 and live Astra Linux 1.7.4 / RED OS 7.3 XRDP checks
+pass; exact platform and wider server profiles remain open. Exact Astra Linux
+1.7.5 validation additionally passes 56/57 planned CTest-equivalent cases for
+the GCC 8.3 linked bundle (`compiler-policy-tests` skipped on the guest) and
+live XRDP remembered-trust, explicit TLS settings and authenticated proxy
+browser checks.
+
+Bounded worker-replacement reconnect is in development on
+`feature/session-reconnect`. `SessionCreate.reconnect` now drives reconnecting
+sessions through a fresh worker with joined retirement of the old worker,
+cumulative attempts/delay bounds, certificate policy and trust-store recheck,
+token/attachment invalidation, old-input suppression and in-memory credential
+buffers wiped on cleanup; stateful channels, Gateway and files refuse reconnect
+explicitly. Linked/unit checks and live Astra Linux 1.7.4/1.7.5 and RED OS 7.3
+XRDP transport-loss, timeout-exhaustion, old-token refusal, certificate recheck
+and sibling-survival checks pass. Live authentication-refusal evidence and
+remote held-input release remain open; the native worker wire schema and
+FreeRDP auto-reconnect cookies are unchanged.
+
+Optional manager idle-session timeout is in development on
+`feature/idle-session-timeout`. `timeouts.idleSessionMs` (1000..86400000 or
+null) is consumed and stripped by `SessionManager`: a connected session with
+no active control/media attachment closes through joined cleanup with no public
+error, attaching cancels the timer and releasing the last lease or connecting a
+replacement starts a fresh interval. Unit/config checks and live Astra Linux
+1.7.4/1.7.5 and RED OS 7.3 XRDP frames/retirement pass; remote keyboard idle
+policy, FreeRDP log configuration and wider server profiles remain open.
+
+Per-session FreeRDP diagnostic logging is in development on
+`feature/freerdp-session-logging`. Capability-gated HELLO bit 134217728 and
+CONFIGURE schema 20 map `diagnostics.freeRdpLogLevel` / `freeRdpLogFilters`
+through pinned WinPR WLog on the single-session worker, defaulting to OFF.
+Native redaction removes configured credential bytes and known key-bearing
+values before bounded `BRIDGE_LOG` records reach optional host-only
+WorkerProcess/SessionManager callbacks; raw stderr is discarded and public
+snapshots/events/metrics never receive logs. Unit, native, linked-worker and
+live Astra Linux 1.7.5 / RED OS 7.3 XRDP checks pass; remaining CON-06 settings
+and wider server profiles stay open. [Iteration 502](docs/ITERATION_502.md).
+
+Live safe input release is verified on `feature/input-release-live`. The Node
+`SessionManager` worker-replacement boundaries (explicit reset, detach, close
+and controlled transport-loss reconnect) release Control+Shift and left/right
+mouse held in the remote X11 session, refuse stale leases/tokens and join
+cleanup with a post-render explicit reset on exact Astra Linux 1.7.5 and RED OS
+7.3 XRDP. Legacy Astra Linux 1.7.4 XRDP 0.9.21.1 aborts on input and is not
+counted; Windows application hard-loss and physical input gates remain open.
+Product versions stay at 0.7.0. [Iteration 501](docs/ITERATION_501.md).
+
 ## 0.7.0 — 2026-10-30
 
 Bridge-host metadata inventory is published in ten exact npm packages,

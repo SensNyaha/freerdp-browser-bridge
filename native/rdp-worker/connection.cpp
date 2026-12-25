@@ -1,4 +1,7 @@
 #include "connection.hpp"
+#include "../ipc/host_printers.hpp"
+#include "../ipc/verified_peer.hpp"
+#include <cstdlib>
 #include "../compat/span.hpp"
 #include "../compat/thread.hpp"
 #include "addin_provider.hpp"
@@ -6,10 +9,15 @@
 #include "event_pump.hpp"
 #include "gdi_dirty.hpp"
 #include "ip_settings.hpp"
+#include "log_redaction.hpp"
 #include "performance_settings.hpp"
 #include "publication_wait.hpp"
 #include "../files/rdpdr_loader.hpp"
+#ifdef BRIDGE_HOST_SERIAL_PORTS
+#include "../ports/host_ports.hpp"
+#endif
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -22,10 +30,23 @@
 #include <freerdp/scancode.h>
 #include <freerdp/settings.h>
 #include <limits>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
 #include <winpr/synch.h>
+#include <winpr/wlog.h>
 #include <winpr/wtsapi.h>
 #ifdef _WIN32
 #include <winpr/winsock.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 namespace bridge {
@@ -44,6 +65,104 @@ Packet microphone_reset_reply(std::uint64_t id, ipc::microphone::ResetResult res
   const auto body = ipc::microphone::encode_reset_result(result);
   return {Kind::microphone_reset_result, id, {body.begin(), body.end()}};
 }
+#ifdef BRIDGE_HOST_SERIAL_PORTS
+std::vector<bridge::ports::AdmittedHostPort> admit_host_ports(const ipc::ConnectionConfig &config) {
+#ifndef BRIDGE_HOST_PARALLEL_PORTS
+  if (!config.parallel.empty()) throw PortConfigurationError();
+#endif
+  if (config.serial.empty() && config.parallel.empty()) return {};
+  std::vector<bridge::ports::HostPortRequest> requests;
+  requests.reserve(config.serial.size() + config.parallel.size());
+  for (const auto &port : config.serial)
+    requests.push_back({port.name, port.path, port.driver, port.permissive});
+  for (const auto &port : config.parallel)
+    requests.push_back({port.name, port.path, {}, false, bridge::ports::rdpdr::Kind::parallel});
+  std::vector<std::string> drives;
+  drives.reserve(config.drives.size());
+  for (const auto &drive : config.drives) drives.push_back(drive.name);
+  auto plan = bridge::ports::plan_host_ports(requests, drives);
+  if (!plan) throw PortConfigurationError();
+  return std::move(plan.ports);
+}
+#endif
+std::mutex free_rdp_log_write_mutex;
+bridge::logging::FreeRdpLogRedactor free_rdp_log_redactor;
+
+bool add_free_rdp_log_secret(::bridge::compat::span<const std::uint8_t> bytes) {
+  return free_rdp_log_redactor.addSecret(bytes);
+}
+const char *free_rdp_log_level_name(DWORD level) noexcept {
+  switch (level) {
+  case WLOG_TRACE: return "TRACE";
+  case WLOG_DEBUG: return "DEBUG";
+  case WLOG_INFO: return "INFO";
+  case WLOG_WARN: return "WARN";
+  case WLOG_ERROR: return "ERROR";
+  case WLOG_FATAL: return "FATAL";
+  default: return nullptr;
+  }
+}
+BOOL free_rdp_log_message(const wLogMessage *message) {
+  try {
+    if (!message || message->Type != WLOG_MESSAGE_TEXT || !message->TextString) return TRUE;
+    const auto *level = free_rdp_log_level_name(message->Level);
+    if (!level) return TRUE;
+    std::size_t length = 0;
+    while (length < bridge::logging::maximum_free_rdp_log_input &&
+           message->TextString[length])
+      ++length;
+    const auto text =
+        free_rdp_log_redactor.redact(std::string_view(message->TextString, length));
+    if (text.empty()) return TRUE;
+    std::string record = "BRIDGE_LOG:";
+    record += level;
+    record.push_back(':');
+    record += text;
+    record.push_back('\n');
+    const std::lock_guard lock(free_rdp_log_write_mutex);
+    if (std::fwrite(record.data(), 1, record.size(), stderr) != record.size()) return FALSE;
+    (void)std::fflush(stderr);
+    return TRUE;
+  } catch (...) {
+    return TRUE;
+  }
+}
+void configure_free_rdp_logging(const ipc::ConnectionConfig &config) {
+  if (!config.free_rdp_log_configured) return;
+  auto *root = WLog_GetRoot();
+  if (!root || !WLog_SetLogAppenderType(root, WLOG_APPENDER_CALLBACK)) throw ProtocolError();
+  auto *appender = WLog_GetLogAppender(root);
+  if (!appender) throw ProtocolError();
+  wLogCallbacks callbacks{};
+  callbacks.message = free_rdp_log_message;
+  if (!WLog_ConfigureAppender(appender, "callbacks", &callbacks)) throw ProtocolError();
+  if (!WLog_SetLogLevel(root, config.free_rdp_log_level)) throw ProtocolError();
+  if (!config.free_rdp_log_filters.empty()) {
+    std::string filters;
+    filters.reserve(config.free_rdp_log_filters.size() * 257);
+    for (const auto &filter : config.free_rdp_log_filters) {
+      if (!filters.empty()) filters.push_back(',');
+      filters += filter;
+    }
+    if (!WLog_AddStringLogFilters(filters.c_str())) throw ProtocolError();
+  }
+  free_rdp_log_redactor.enable();
+}
+#ifdef BRIDGE_WITH_WINSPOOL_PRINTER_BACKEND
+std::wstring print_broker_path() {
+  std::vector<wchar_t> executable(32768);
+  const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+  if (!length || static_cast<std::size_t>(length) >= executable.size())
+    throw std::runtime_error("Worker executable path is unavailable");
+  std::wstring path(executable.data(), length);
+  const auto separator = path.find_last_of(L"\\/");
+  if (separator == path.npos)
+    throw std::runtime_error("Worker executable path is invalid");
+  path.resize(separator + 1);
+  path += L"rdp-print-broker.exe";
+  return path;
+}
+#endif
 } // namespace
 // Keep the physical international-key wire table aligned with pinned public API.
 static_assert(RDP_SCANCODE_ABNT_C1 == 0x73 && RDP_SCANCODE_BACKSLASH_JP == 0x7d &&
@@ -111,8 +230,9 @@ BOOL Connection::receive_clipboard(freerdp *instance, UINT16 channel, const BYTE
 Connection::Connection(std::function<void(const Packet &)> send,
                        bridge::audio::PcmPublisher::TrySend audio_send,
                        bridge::audio::PcmPublisher::TryDiscard audio_discard,
-                       bridge::clipboard::WorkerSession::Send clipboard_send, bridge::files::FileService *files)
-    : context_(nullptr, freerdp_client_context_free), files_(files), send_(std::move(send)),
+                       bridge::clipboard::WorkerSession::Send clipboard_send, bridge::files::FileService *files,
+                       HostPrinterServices printers)
+    : context_(nullptr, freerdp_client_context_free), files_(files), printer_services_(printers), send_(std::move(send)),
       audio_send_(std::move(audio_send)), audio_discard_(std::move(audio_discard)),
       clipboard_send_(std::move(clipboard_send)), cursor_(send_) {
   RDP_CLIENT_ENTRY_POINTS entry{};
@@ -155,6 +275,7 @@ Connection::~Connection() {
   if (media_event_ && !CloseHandle(media_event_))
     reason_ = RdpError::protocol;
   erase_password();
+  free_rdp_log_redactor.disableAndWipe();
 }
 void Connection::enqueue_clipboard(std::uint64_t request, std::vector<std::uint8_t> &payload) {
   const auto command = ipc::clipboard::decode_command(payload);
@@ -171,8 +292,19 @@ void Connection::enqueue_clipboard(std::uint64_t request, std::vector<std::uint8
 void Connection::configure(::bridge::compat::span<const std::uint8_t> payload) {
   if (config_ || started_)
     throw ProtocolError();
-  config_ = decode_connection_config(payload);
+  auto decoded = decode_connection_config(payload);
+  if (decoded.proxy_type && printer_prepared_)
+    throw ProtocolError();
+  // Never acknowledge a port selection that would be silently dropped.
+#ifdef BRIDGE_HOST_SERIAL_PORTS
+  auto admitted_ports = admit_host_ports(decoded);
+#else
+  if (!decoded.serial.empty() || !decoded.parallel.empty())
+    throw PortConfigurationError();
+#endif
+  config_ = std::move(decoded);
   const auto &c = *config_;
+  configure_free_rdp_logging(c);
 #if (defined(_WIN32) || defined(__linux__)) && defined(CHANNEL_CLIPRDR_CLIENT)
   if (c.clipboard_to_server || c.clipboard_from_server) {
     if (!clipboard_send_)
@@ -224,16 +356,30 @@ void Connection::configure(::bridge::compat::span<const std::uint8_t> payload) {
       throw ProtocolError();
   };
   text(FreeRDP_ServerHostname, c.host.c_str());
+  if (!c.server_name.empty())
+    text(FreeRDP_UserSpecifiedServerName, c.server_name.c_str());
   text(FreeRDP_Username, c.username.c_str());
   text(FreeRDP_Domain, c.domain.c_str());
   text(FreeRDP_ConfigPath, ".");
   number(FreeRDP_ServerPort, c.port);
+  // Route selection belongs to this worker. The SDK's default proxy mode
+  // consults the environment and can silently choose a different route.
+  number(FreeRDP_ProxyType, PROXY_TYPE_IGNORE);
+  if (c.proxy_type) {
+    const auto *original = freerdp_get_io_callbacks(context_.get());
+    if (!original || !original->ConnectLayer) throw ProtocolError();
+    auto callbacks = *original;
+    connect_layer_ = callbacks.ConnectLayer;
+    callbacks.ConnectLayer = connect_proxy;
+    if (!freerdp_set_io_callbacks(context_.get(), &callbacks)) throw ProtocolError();
+  }
   number(FreeRDP_DesktopWidth, c.width);
   number(FreeRDP_DesktopHeight, c.height);
   number(FreeRDP_ColorDepth, c.color_depth);
   number(FreeRDP_TcpConnectTimeout, c.connect_ms);
   number(FreeRDP_TcpAckTimeout, c.tcp_ack_ms);
   number(FreeRDP_AuthenticationLevel, 2);
+  number(FreeRDP_TlsSecLevel, c.tls_security_level);
   if (!freerdp_settings_set_uint16(s, FreeRDP_TLSMinVersion, c.minimum_tls == 3 ? 0x0304 : 0x0303))
     throw ProtocolError();
   boolean(FreeRDP_NlaSecurity, c.security != 2);
@@ -322,11 +468,36 @@ void Connection::configure(::bridge::compat::span<const std::uint8_t> payload) {
   boolean(FreeRDP_GrabMouse, TRUE); // Enables remote SetPosition callbacks; no GUI is created.
   number(FreeRDP_PointerCacheSize, 20);
   number(FreeRDP_ColorPointerCacheSize, 20);
+#ifdef BRIDGE_HOST_SERIAL_PORTS
+  ports_ = std::move(admitted_ports);
+#endif
 }
 void Connection::secret(::bridge::compat::span<const std::uint8_t> payload) {
   if (!config_ || supplied_ || started_)
     throw ProtocolError();
+  if (config_->proxy_auth) {
+    if (payload.size() < 4) throw ProtocolError();
+    const auto password_size = static_cast<std::size_t>(read_be(payload.first(2)));
+    const auto user_size = payload[2];
+    const auto secret_size = payload[3];
+    if (!user_size || !secret_size || payload.size() != 4U + password_size + user_size + secret_size)
+      throw ProtocolError();
+    const auto credentials = payload.subspan(4 + password_size);
+    const auto username = credentials.first(user_size);
+    validate_secret(username);
+    validate_secret(credentials.subspan(user_size));
+    if (config_->proxy_type == 1 && std::find(username.begin(), username.end(), ':') != username.end())
+      throw ProtocolError();
+    std::copy(credentials.begin(), credentials.end(), proxy_credentials_.begin());
+    proxy_username_size_ = user_size;
+    proxy_password_size_ = secret_size;
+    if (!add_free_rdp_log_secret(username) ||
+        !add_free_rdp_log_secret(credentials.subspan(user_size)))
+      throw ProtocolError();
+    payload = payload.subspan(4, password_size);
+  }
   validate_secret(payload);
+  if (!add_free_rdp_log_secret(payload)) throw ProtocolError();
   // Public API copies the UTF-8 value; the transport copy is wiped by the IPC loop.
   if (!freerdp_settings_set_string_len(context_->settings, FreeRDP_Password,
                                        reinterpret_cast<const char *>(payload.data()),
@@ -335,6 +506,8 @@ void Connection::secret(::bridge::compat::span<const std::uint8_t> payload) {
   supplied_ = true;
 }
 void Connection::erase_password() noexcept {
+  wipe(proxy_credentials_);
+  proxy_username_size_ = proxy_password_size_ = 0;
   auto *s = context_->settings;
   const auto *password = freerdp_settings_get_string(s, FreeRDP_Password);
   if (password) {
@@ -344,6 +517,355 @@ void Connection::erase_password() noexcept {
   }
   if (!freerdp_settings_set_string(s, FreeRDP_Password, nullptr))
     reason_ = RdpError::protocol;
+  // Exact credential copies are only needed through the connect/auth phase;
+  // key-pattern logging redaction remains active for the connected session.
+  free_rdp_log_redactor.wipeSecrets();
+}
+bridge::printers::rdpdr::CacheSetupStatus Connection::prepare_printer_cache(compat::span<const std::uint8_t> bytes, bool spool) {
+  const auto timeout = bridge::printers::rdpdr::decode_cache_prepare(bytes);
+  if (config_ && config_->proxy_type)
+    return bridge::printers::rdpdr::CacheSetupStatus::refused;
+#ifdef BRIDGE_WITH_HOST_PRINTER_CORE
+  if (spool) {
+    using Status = bridge::printers::rdpdr::CacheSetupStatus;
+    if (started_ || printer_prepared_) return Status::refused;
+    if (!files_ || printer_services_.backend || printer_services_.stop.call) return Status::unavailable;
+    spool_store_ = files_->spool_store();
+    if (spool_store_.expired()) return Status::unavailable;
+    if (!printer_handoff_.prepare(timeout)) return Status::refused;
+    spool_prepared_ = printer_prepared_ = true;
+    printer_wait_ms_ = timeout;
+    return Status::accepted;
+  }
+  if (printer_services_.backend || printer_services_.stop.call) {
+    if (!printer_services_.backend || !printer_services_.stop.call)
+      return bridge::printers::rdpdr::CacheSetupStatus::unavailable;
+    if (started_ || printer_prepared_ || !printer_handoff_.prepare(timeout))
+      return bridge::printers::rdpdr::CacheSetupStatus::refused;
+    printer_prepared_ = true;printer_wait_ms_ = timeout;
+    return bridge::printers::rdpdr::CacheSetupStatus::accepted;
+  }
+#ifdef BRIDGE_WITH_CUPS_PRINTER_BACKEND
+  if (started_ || printer_prepared_)
+    return bridge::printers::rdpdr::CacheSetupStatus::refused;
+  try {
+    // Construct only after trusted Node policy explicitly requests printer
+    // cache setup. The adapter uses its fixed local socket and OS identity.
+    cups_printer_backend_ = std::make_unique<bridge::printers::CupsBackend>(bridge::printers::CupsOptions{});
+  } catch (...) {
+    cups_printer_backend_.reset();
+    return bridge::printers::rdpdr::CacheSetupStatus::unavailable;
+  }
+  if (!printer_handoff_.prepare(timeout)) {
+    cups_printer_backend_.reset();
+    return bridge::printers::rdpdr::CacheSetupStatus::refused;
+  }
+  printer_prepared_ = true;printer_wait_ms_ = timeout;
+  return bridge::printers::rdpdr::CacheSetupStatus::accepted;
+#endif
+#ifdef BRIDGE_WITH_WINSPOOL_PRINTER_BACKEND
+  if (started_ || printer_prepared_)
+    return bridge::printers::rdpdr::CacheSetupStatus::refused;
+  try {
+    // The broker is a fixed sibling of this worker. No path comes from session
+    // JSON or the RDP peer, and constructing the adapter starts no OS job.
+    winspool_printer_backend_ = std::make_unique<bridge::printers::WinspoolBackend>(
+        bridge::printers::WinspoolOptions{print_broker_path()});
+  } catch (...) {
+    winspool_printer_backend_.reset();
+    return bridge::printers::rdpdr::CacheSetupStatus::unavailable;
+  }
+  if (!printer_handoff_.prepare(timeout)) {
+    winspool_printer_backend_.reset();
+    return bridge::printers::rdpdr::CacheSetupStatus::refused;
+  }
+  printer_prepared_ = true;printer_wait_ms_ = timeout;
+  return bridge::printers::rdpdr::CacheSetupStatus::accepted;
+#endif
+#else
+  (void)timeout;
+  (void)spool;
+#endif
+  return bridge::printers::rdpdr::CacheSetupStatus::unavailable;
+}
+void Connection::supply_printer_cache(std::uint64_t id,compat::span<const std::uint8_t> bytes) {
+  using namespace bridge::printers::rdpdr;
+  if (printer_prepared_ && printer_handoff_.supply(id,bytes)) return;
+  // Preserve strict metadata validation even when no backend is selected.
+  (void)decode_cache_setup(bytes);
+  const auto result = encode_cache_receipt(static_cast<std::uint16_t>(
+      printer_prepared_ ? CacheSetupStatus::refused : CacheSetupStatus::unavailable),0);
+  send_({Kind::printer_cache_setup_result,id,{result.begin(),result.end()}});
+  if (printer_prepared_) stop();
+}
+bridge::printers::rdpdr::CacheSetupStatus Connection::drain_printer_cache() {
+  if (!printer_prepared_) return bridge::printers::rdpdr::CacheSetupStatus::unavailable;
+  stop();return bridge::printers::rdpdr::CacheSetupStatus::accepted;
+}
+void Connection::commit_printer_cache(std::uint64_t id,compat::span<const std::uint8_t> bytes) {
+  const auto receipt = bridge::printers::rdpdr::decode_cache_receipt(bytes,1);
+  if (!printer_prepared_ || !printer_handoff_.commit(id,receipt)) throw ProtocolError();
+  wake_printer(this);
+}
+void Connection::wake_printer(void *context) noexcept {
+  auto &self = *static_cast<Connection *>(context);
+  if (!SetEvent(self.media_event_)) {
+    self.reason_ = RdpError::protocol;self.stopping_ = true;self.printer_handoff_.stop();
+  }
+}
+bool Connection::accept_printer_cache() {
+#ifdef BRIDGE_WITH_HOST_PRINTER_CORE
+  using namespace bridge::printers::rdpdr;
+  auto owned = printer_handoff_.take();
+  if (!owned) {
+    reason_ = stopping_ ? RdpError::cancelled : RdpError::timeout;
+    return false;
+  }
+  try {
+    auto *backend = printer_services_.backend;
+    auto stop = printer_services_.stop;
+    if (spool_prepared_) {
+      const auto &policy = *owned->setup.selection;
+      if (backend || stop.call || policy.count != 1 || policy.printers[0].queue.view() != "browser-spool")
+        throw ProtocolError();
+      spool_backend_ = std::make_unique<bridge::printers::BrowserSpoolBackend>(spool_store_,
+          bridge::printers::BrowserSpoolLimits{64, policy.max_job_bytes, policy.max_total_bytes});
+      backend = spool_backend_.get();
+      stop = Signal{[](void *value) noexcept {
+        static_cast<bridge::printers::BrowserSpoolBackend *>(value)->request_stop();
+      },spool_backend_.get()};
+    }
+#ifdef BRIDGE_WITH_CUPS_PRINTER_BACKEND
+    if (!backend && cups_printer_backend_) {
+      backend = cups_printer_backend_.get();
+      stop = Signal{stop_cups_printer_backend,this};
+    }
+#endif
+#ifdef BRIDGE_WITH_WINSPOOL_PRINTER_BACKEND
+    if (!backend && winspool_printer_backend_) {
+      backend = winspool_printer_backend_.get();
+      stop = Signal{stop_winspool_printer_backend,this};
+    }
+#endif
+    if (!printer_provider_ || !printer_outbox_ || stopping_ || timed_out_ || !backend || !stop.call)
+      throw ProtocolError();
+    CacheSink sink{[](void *context,std::uint64_t sequence,compat::span<const std::uint8_t> body) noexcept {
+      auto &self = *static_cast<Connection *>(context);
+      return self.printer_outbox_ && self.printer_outbox_->enqueue(sequence,body);
+    },this};
+    printer_registration_ = std::make_unique<Registration>(*context_,*owned->setup.selection,*owned->setup.seed,
+        sink,*backend,stop,Signal{wake_printer,this});
+    if (printer_provider_->attach_printers(*printer_registration_) != CHANNEL_RC_OK || !printer_handoff_.activate())
+      throw ProtocolError();
+    const auto result = encode_cache_receipt(0,owned->setup.seed->revision);
+    send_({Kind::printer_cache_setup_result,owned->request,{result.begin(),result.end()}});
+    return true;
+  } catch (...) {
+    reason_ = RdpError::protocol;
+    try {
+      const auto result = encode_cache_receipt(2,0);
+      send_({Kind::printer_cache_setup_result,owned->request,{result.begin(),result.end()}});
+    } catch (...) {}
+  }
+#endif
+  return false;
+}
+#ifdef BRIDGE_WITH_HOST_PRINTER_CORE
+#ifdef BRIDGE_WITH_CUPS_PRINTER_BACKEND
+void Connection::stop_cups_printer_backend(void *context) noexcept {
+  auto &self = *static_cast<Connection *>(context);
+  if (self.cups_printer_backend_)
+    self.cups_printer_backend_->request_stop();
+}
+#endif
+#ifdef BRIDGE_WITH_WINSPOOL_PRINTER_BACKEND
+void Connection::stop_winspool_printer_backend(void *context) noexcept {
+  auto &self = *static_cast<Connection *>(context);
+  if (self.winspool_printer_backend_)
+    self.winspool_printer_backend_->request_stop();
+}
+#endif
+#endif
+void Connection::service_printer_cache(bool ending) {
+#ifdef BRIDGE_WITH_HOST_PRINTER_CORE
+  if (!printer_registration_) return;
+  while (auto commit = printer_handoff_.poll()) {
+    if (!printer_registration_->acknowledge_cache(commit->sequence,commit->receipt.revision,commit->receipt.status == 0))
+      throw ProtocolError();
+  }
+  if (!ending && !printer_registration_->pump()) throw ProtocolError();
+  const auto send = [this](Kind kind,std::uint64_t id,compat::span<const std::uint8_t> body) {
+    if (clipboard_send_)
+      return clipboard_send_(kind,id,body) ? DispatchAdmission::accepted : DispatchAdmission::busy;
+    send_({kind,id,{body.begin(),body.end()}});return DispatchAdmission::accepted;
+  };
+  if (spool_backend_ && !ending && connected_ && !stopping_) {
+    bridge::printers::BrowserSpoolJob job;
+    if (spool_backend_->peek_completed(job)) {
+      std::vector<std::uint8_t> bytes;
+      bytes.reserve(24);
+      append_be(bytes, 1, 2);
+      append_be(bytes, 0, 2);
+      append_be(bytes, job.sequence, 4);
+      append_be(bytes, job.file_id, 8);
+      append_be(bytes, job.size, 8);
+      if (send(Kind::printer_job_ready, 0, bytes) == DispatchAdmission::accepted &&
+          !spool_backend_->acknowledge_completed(job.sequence)) throw ProtocolError();
+    }
+  }
+  for (;;) {
+    const auto result = printer_outbox_->flush_one(send);
+    if (result == bridge::printers::rdpdr::CacheFlush::failed) throw ProtocolError();
+    if (result != bridge::printers::rdpdr::CacheFlush::sent) break;
+  }
+#else
+  (void)ending;
+#endif
+}
+void Connection::request_printer_resources(std::uint64_t request) {
+  if (!request) throw ProtocolError();
+  if (!connected_) {
+    const auto empty = ipc::printers::encode_resource_snapshot({});
+    send_({Kind::printer_resource_snapshot, request, {empty.begin(), empty.end()}});
+    return;
+  }
+  {
+    std::lock_guard lock(printer_resource_mutex_);
+    if (printer_resource_count_ == printer_resource_requests_.size()) throw ProtocolError();
+    const auto tail = (printer_resource_head_ + printer_resource_count_) % printer_resource_requests_.size();
+    printer_resource_requests_[tail] = request;
+    ++printer_resource_count_;
+  }
+  if (!SetEvent(media_event_)) throw ProtocolError();
+}
+void Connection::service_printer_resources(bool ending) {
+  const auto take_next = [this] {
+    std::lock_guard lock(printer_resource_mutex_);
+    if (!printer_resource_count_) return false;
+    active_printer_resource_request_ = printer_resource_requests_[printer_resource_head_];
+    printer_resource_requests_[printer_resource_head_] = 0;
+    printer_resource_head_ = (printer_resource_head_ + 1) % printer_resource_requests_.size();
+    --printer_resource_count_;
+    return true;
+  };
+  const auto reply_empty = [this] {
+    const auto empty = ipc::printers::encode_resource_snapshot({});
+    send_({Kind::printer_resource_snapshot, active_printer_resource_request_, {empty.begin(), empty.end()}});
+    active_printer_resource_request_ = 0;
+    printer_resource_after_sequence_ = 0;
+    printer_resource_sample_requested_ = false;
+  };
+  if (!active_printer_resource_request_ && !take_next()) return;
+  if (ending) {
+    do {
+      reply_empty();
+    } while (take_next());
+    return;
+  }
+#ifdef BRIDGE_WITH_HOST_PRINTER_CORE
+  if (!printer_registration_) {
+    reply_empty();
+    return;
+  }
+  if (!printer_resource_sample_requested_) {
+    const auto current = printer_registration_->snapshot().backend_resource_sequence;
+    if (current == (std::numeric_limits<std::uint64_t>::max)() ||
+        !printer_registration_->request_resource_snapshot())
+      throw ProtocolError();
+    printer_resource_after_sequence_ = current;
+    printer_resource_sample_requested_ = true;
+  }
+  const auto snapshot = printer_registration_->snapshot();
+  if (snapshot.backend_resource_sequence <= printer_resource_after_sequence_) return;
+  const auto &jobs = snapshot.jobs;
+  const auto &backend = snapshot.backend_resources;
+  if (jobs.active_jobs > ipc::printers::maximum_devices || jobs.uncertain_jobs > jobs.active_jobs ||
+      backend.retained > ipc::printers::maximum_devices || backend.uncertain_jobs > backend.retained ||
+      backend.helper_working_set_bytes > ipc::printers::maximum_exact_counter ||
+      backend.helper_cpu_micros > ipc::printers::maximum_exact_counter)
+    throw ProtocolError();
+  ipc::printers::ResourceSnapshot value;
+  value.sequence = snapshot.backend_resource_sequence;
+  value.active_jobs = static_cast<std::uint16_t>(jobs.active_jobs);
+  value.uncertain_jobs = static_cast<std::uint16_t>(jobs.uncertain_jobs);
+  value.backend_retained = static_cast<std::uint16_t>(backend.retained);
+  value.backend_uncertain = static_cast<std::uint16_t>(backend.uncertain_jobs);
+  value.charged_bytes = jobs.charged_bytes;
+  value.helper_pid = backend.helper_pid;
+  value.resource_error = backend.resource_error;
+  value.helper_working_set_bytes = backend.helper_working_set_bytes;
+  value.helper_cpu_micros = backend.helper_cpu_micros;
+  value.supported = backend.supported;
+  value.sample_valid = backend.resource_sample_valid;
+  value.started = backend.started;
+  value.retired = backend.retired;
+  value.joined = backend.joined;
+  value.forced = backend.forced;
+  const auto bytes = ipc::printers::encode_resource_snapshot(value);
+  send_({Kind::printer_resource_snapshot, active_printer_resource_request_, {bytes.begin(), bytes.end()}});
+  active_printer_resource_request_ = 0;
+  printer_resource_after_sequence_ = 0;
+  printer_resource_sample_requested_ = false;
+#else
+  reply_empty();
+#endif
+}
+bool Connection::finish_printer_cache(bool clean_connection) noexcept {
+#ifdef BRIDGE_WITH_HOST_PRINTER_CORE
+  if (!printer_registration_) { printer_handoff_.finish();return true; }
+  if (printer_registration_->shutdown() != CHANNEL_RC_OK || !printer_registration_->released())
+    std::_Exit(205); // Never free an outstanding SDK callback target.
+  const auto due = std::chrono::steady_clock::now()+std::chrono::milliseconds(printer_wait_ms_);
+  try {
+    do {
+      service_printer_cache(true);
+      const auto cache = printer_registration_->cache_stats();
+      if (!cache) break;
+      if (!cache->pending && !printer_outbox_->pending()) {
+        const auto dispatch = printer_registration_->snapshot();
+        const auto fence = printer_registration_->cache_fence();
+        const bool clean = clean_connection && fence && !dispatch.failed && dispatch.joined && !dispatch.pending &&
+            dispatch.jobs.retired && !dispatch.jobs.active_jobs && !dispatch.jobs.uncertain_jobs;
+    const auto result = bridge::printers::rdpdr::encode_cache_receipt(clean ? 0 : 1,cache->revision);
+        send_({Kind::printer_cache_fence,cache->emitted,{result.begin(),result.end()}});
+        printer_handoff_.finish();return clean;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < due);
+  } catch (...) {}
+  // There is no acknowledged handoff authorizing cache destruction. Parent
+  // sees an actual failed child, never a fabricated clean fence or exit zero.
+  std::_Exit(205);
+#else
+  (void)clean_connection;printer_handoff_.finish();return true;
+#endif
+}
+rdpTransportLayer *Connection::connect_proxy(rdpTransport *transport, const char *host,
+                                             int port, DWORD timeout) noexcept {
+  try {
+    const auto *context = transport_get_context(transport);
+    if (!context || !context->instance) return nullptr;
+    auto &self = owner(context->instance);
+    const auto &config = *self.config_;
+    if (!host || config.host != host || config.port != port || self.stopping_ || self.timed_out_)
+      return nullptr;
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+        self.connect_deadline_ - std::chrono::steady_clock::now());
+    if (remaining.count() <= 0) return nullptr;
+    const auto remaining_ms = static_cast<DWORD>(remaining.count());
+    std::unique_ptr<rdpTransportLayer, decltype(&transport_layer_free)> layer(
+        self.connect_layer_(transport, config.proxy_host.c_str(), config.proxy_port,
+                            timeout ? (std::min)(timeout, remaining_ms) : remaining_ms), transport_layer_free);
+    const compat::span<const std::uint8_t> credentials(self.proxy_credentials_);
+    if (!layer || !rdp::negotiate_proxy_tunnel(*layer, config.proxy_type, config.host, config.port,
+                                               credentials.first(self.proxy_username_size_),
+                                               credentials.subspan(self.proxy_username_size_, self.proxy_password_size_),
+                                               self.connect_deadline_, self.stopping_, self.timed_out_))
+      return nullptr;
+    return layer.release();
+  } catch (...) {
+    return nullptr;
+  }
 }
 BOOL Connection::pre_connect(freerdp *instance) {
   auto &self = owner(instance);
@@ -354,7 +876,7 @@ BOOL Connection::pre_connect(freerdp *instance) {
   if (PubSub_SubscribeChannelDisconnected(pubsub, channel_disconnected) < 0)
     return FALSE;
   self.subscribed_disconnected_ = true;
-  if (self.config_->pcm_output || self.config_->opus_output || self.drives_) {
+  if (self.config_->pcm_output || self.config_->opus_output || self.drives_ || self.printer_prepared_) {
     const char *args[] = {"rdpsnd"}; // Provider supplies fixed browser/PCM arguments.
     if (!freerdp_client_add_static_channel(instance->context->settings, 1, args))
       return FALSE;
@@ -362,7 +884,8 @@ BOOL Connection::pre_connect(freerdp *instance) {
   return TRUE; // The core replaces channels after PreConnect, then invokes LoadChannels.
 }
 BOOL Connection::load_channels(freerdp *instance) {
-  const auto loaded = owner(instance).drives_
+  const auto &self = owner(instance);
+  const auto loaded = (self.drives_ || self.printer_prepared_ || !self.ports_.empty())
       ? bridge::files::rdpdr::load_managed_channels(*instance->context)
       : freerdp_client_load_addins(instance->context->channels, instance->context->settings);
   if (!loaded)
@@ -1136,16 +1659,33 @@ BOOL Connection::authenticate(freerdp *instance, char **username, char **passwor
   owner(instance).reason_ = RdpError::authentication;
   return FALSE; // Interactive credential replacement is a later protocol slice.
 }
+int Connection::accept_peer(const CertificateCheck &check, std::uint16_t port) {
+  if (peer_reported_ || stopping_ || timed_out_) return 0;
+  if (printer_prepared_ && !printer_handoff_.verified()) return 0;
+  const auto bytes = encode_verified_peer({port, check.flags, check.fingerprint});
+  send_({Kind::verified_peer, 0, {bytes.begin(), bytes.end()}});
+  peer_reported_ = true;
+  if (printer_prepared_ && !accept_printer_cache()) return 0;
+  return 2; // Session-only acceptance, no certificate/trust persistence.
+}
 int Connection::verify(freerdp *instance, const BYTE *pem, std::size_t length, const char *host,
-                       UINT16, DWORD) {
+                       UINT16 port, DWORD flags) {
   auto &self = owner(instance);
   try {
-    if (!host || !self.config_ || self.config_->host != host)
+    const std::string *expected = nullptr;
+    if (self.config_)
+      expected = self.config_->server_name.empty() ? &self.config_->host : &self.config_->server_name;
+    if (!host || !expected || *expected != host || self.config_->port != port ||
+        flags != VERIFY_CERT_FLAG_NONE || self.peer_reported_) {
+      self.reason_ = RdpError::certificate;
       return 0; // Redirected endpoints require a separate policy.
+    }
     const auto check = check_certificate({pem, length}, host);
     if (check.flags == 0)
-      return 2;
+      return self.accept_peer(check, port);
     self.reason_ = RdpError::certificate;
+    if (check.flags & 4)
+      return 0; // Expired or not-yet-valid certificates never prompt or persist.
     if (self.config_->certificate_policy == 0)
       return 0;
     std::unique_lock lock(self.mutex_);
@@ -1164,10 +1704,11 @@ int Connection::verify(freerdp *instance, const BYTE *pem, std::size_t length, c
     const bool accepted = self.decision_.value_or(false) && !self.stopping_ && !self.timed_out_;
     self.certificate_.reset();
     self.decision_.reset();
+    lock.unlock(); // Cache wait must not hold the connect-watchdog mutex.
     if (accepted) {
       self.reason_ = RdpError::none;
       self.state(RdpState::connecting);
-      return 2; // Session-only acceptance; never persist a server certificate.
+      return self.accept_peer(check, port);
     }
   } catch (...) {
     self.reason_ = RdpError::certificate;
@@ -1195,14 +1736,17 @@ void Connection::state(RdpState value, RdpError error) noexcept {
     stopping_ = true;
   }
 }
-void Connection::start() {
-  if (!config_ || !supplied_ || started_)
+void Connection::start(unsigned host_port_audit) {
+  if (!config_ || !supplied_ || started_ || host_port_audit > 2 ||
+      (host_port_audit && ports_.empty()))
     throw ProtocolError();
+  host_port_audit_ = host_port_audit;
   started_ = true;
   thread_ = std::thread([this] { run(); });
 }
 void Connection::stop() noexcept {
   stopping_ = true;
+  printer_handoff_.stop();
   if (media_event_ && !SetEvent(media_event_))
     reason_ = RdpError::protocol;
   condition_.notify_all();
@@ -1282,8 +1826,18 @@ void Connection::run() noexcept {
     dvc_channels_ = std::make_unique<channels::DvcChannelRegistry>(clock);
     dvc_plugins_ = std::make_unique<channels::DvcPluginRegistry>(*dvc_channels_, clock);
     receive_original_ = receive_delegate;
-    if (drives_) {
-      drive_gate_ = std::make_unique<bridge::files::rdpdr::StaticGate>(*context_);
+    if (!ports_.empty()) {
+      std::vector<bridge::ports::rdpdr::Binding> bindings;
+      bindings.reserve(ports_.size());
+      for (const auto &port : ports_)
+        bindings.push_back({port.kind, port.alias, *port.backend});
+      port_registration_ = std::make_unique<bridge::ports::rdpdr::Registration>(*context_, bindings);
+    }
+    if (drives_ || printer_prepared_ || port_registration_) {
+      drive_gate_ = std::make_unique<bridge::files::rdpdr::StaticGate>(*context_,
+          bridge::files::rdpdr::DeviceTypes{static_cast<bool>(drives_), printer_prepared_,
+              port_registration_ && port_registration_->serial(),
+              port_registration_ && port_registration_->parallel()});
       drive_receive_ = std::make_unique<bridge::files::rdpdr::ReceiveGuard>(*context_->instance, receive_clipboard);
     }
     if (clipboard_) {
@@ -1306,9 +1860,21 @@ void Connection::run() noexcept {
     if (config_->touch)
       touch_contacts_ = std::make_unique<touch::Contacts>(touch_registration_);
 #endif
-    if (drives_ && drive_provider.bind(*context_, *drive_registration_, drive_gate_.get()) != CHANNEL_RC_OK)
+    if (printer_prepared_) {
+      if (drive_provider.bind_deferred_printers(*context_,drive_registration_.get(),*drive_gate_,
+                                                 port_registration_.get()) != CHANNEL_RC_OK)
+        throw ProtocolError();
+#ifdef BRIDGE_WITH_HOST_PRINTER_CORE
+      printer_provider_ = &drive_provider;
+      printer_outbox_ = std::make_unique<bridge::printers::rdpdr::CacheOutbox>();
+#endif
+    } else if (port_registration_) {
+      if (drive_provider.bind_ports(*context_, drive_registration_.get(), *port_registration_,
+                                    *drive_gate_) != CHANNEL_RC_OK)
+        throw ProtocolError();
+    } else if (drives_ && drive_provider.bind(*context_, *drive_registration_, drive_gate_.get()) != CHANNEL_RC_OK)
       throw ProtocolError();
-    if (config_->pcm_output || config_->opus_output || drives_)
+    if (config_->pcm_output || config_->opus_output || drives_ || printer_prepared_)
       audio_ = std::make_unique<bridge::audio::AudioSession>(
           *context_,
           [this](Kind kind, ::bridge::compat::span<const std::uint8_t> bytes) {
@@ -1341,12 +1907,14 @@ void Connection::run() noexcept {
       throw ProtocolError();
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(config_->connect_ms);
+    connect_deadline_ = deadline;
     ::bridge::compat::jthread watchdog([this, deadline](::bridge::compat::stop_token token) {
       std::unique_lock lock(mutex_);
       condition_.wait_until(lock, deadline,
                             [&] { return finished_ || stopping_ || token.stop_requested(); });
       if (!finished_ && !stopping_ && !token.stop_requested()) {
         timed_out_ = true;
+        printer_handoff_.stop();
         condition_.notify_all();
         if (!freerdp_abort_connect_context(context_.get()))
           reason_ = RdpError::protocol;
@@ -1356,6 +1924,8 @@ void Connection::run() noexcept {
     if (clipboard_ && !clipboard_->pump())
       throw ProtocolError();
     const auto connected = !stopping_ && freerdp_connect(context_->instance);
+    if (!connected && config_->proxy_type && std::chrono::steady_clock::now() >= deadline)
+      timed_out_ = true;
     // The connect watchdog applies only until authentication/activation completes.
     watchdog.request_stop();
     condition_.notify_all();
@@ -1388,6 +1958,8 @@ void Connection::run() noexcept {
       service_touch();
       bool healthy = true;
       while (!stopping_ && !freerdp_shall_disconnect_context(context_.get())) {
+        service_printer_cache();
+        service_printer_resources();
         std::array<HANDLE, 64> events{};
         const auto count = freerdp_get_event_handles(context_.get(), events.data(),
                                                      static_cast<DWORD>(events.size() - 1));
@@ -1486,9 +2058,12 @@ void Connection::run() noexcept {
             throw ProtocolError();
         }
         diagnostic_stage = 10;
+        service_printer_cache();
+        service_printer_resources();
         capture_pending();
       }
       connected_ = false;
+      service_printer_resources(true);
       if (!healthy)
         (void)std::fprintf(stderr, "bridge.rdp.channel_error=%u\n",
                            static_cast<unsigned>(getChannelError(context_.get())));
@@ -1662,6 +2237,16 @@ void Connection::run() noexcept {
   if (drive_provider.close() != CHANNEL_RC_OK) {
     terminal_state = RdpState::failed;terminal_error = RdpError::protocol;
   }
+  // The RDP owner has retired the guarded channel. Keep callback targets
+  // alive for the SDK's final Free, but release hardware before publishing
+  // the terminal state, even if TLS failed before device enumeration.
+  for (auto &port : ports_) port.backend->request_stop();
+  if (!finish_printer_cache(terminal_state == RdpState::closed && terminal_error == RdpError::none)) {
+    terminal_state = RdpState::failed;terminal_error = RdpError::protocol;
+  }
+#ifdef BRIDGE_WITH_HOST_PRINTER_CORE
+  printer_provider_ = nullptr;
+#endif
   if (drives_) drives_->retire();
 #ifdef CHANNEL_RDPEI_CLIENT
   // Retire delegated input resources before the RDP thread exits. Context may be
@@ -1689,6 +2274,26 @@ void Connection::run() noexcept {
     }
   }
   receive_original_ = nullptr;
+  if (host_port_audit_ && port_registration_) {
+    if (const auto summary = port_registration_->activity_after_release()) {
+      try {
+        std::vector<std::uint8_t> payload;
+        const bool v2 = host_port_audit_ == 2;
+        payload.reserve(v2 ? 40 : 32);
+        for (const auto &activity : {summary->serial, summary->parallel}) {
+          append_be(payload, activity.opened, 4);
+          append_be(payload, activity.used, 4);
+          append_be(payload, activity.retired_on_io_error, 4);
+          append_be(payload, activity.closed, 4);
+          if (v2) append_be(payload, activity.cancelled_io, 4);
+        }
+        send_({v2 ? Kind::host_port_activity_v2 : Kind::host_port_activity, 0, std::move(payload)});
+      } catch (...) {
+        terminal_state = RdpState::failed;
+        terminal_error = RdpError::protocol;
+      }
+    }
+  }
   // A cleanup error must not produce the invalid public transition closed -> failed.
   state(terminal_state, terminal_error);
   finished_ = true;

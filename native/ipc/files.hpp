@@ -7,7 +7,7 @@ inline constexpr std::size_t metadata_bytes = 40;
 inline constexpr std::size_t max_record_bytes = metadata_bytes + ::bridge::files::maximum_io_bytes;
 enum class Operation : std::uint16_t {
   initialize = 1, begin_upload, write, commit, abort, open_download, read, close_download,
-  list, mkdir, remove, retire
+  list, mkdir, remove, retire, open_spool
 };
 struct Record {
   Operation operation;

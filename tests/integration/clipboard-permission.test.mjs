@@ -1,3 +1,4 @@
+import { closeOwnedBrowser } from '../fixtures/browser-close.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -141,7 +142,7 @@ for (const format of ['text', 'html', 'image'])
         assert.equal(await paste.isDisabled(), true);
         await cdp.detach();
       } finally {
-        await browser?.close();
+        await closeOwnedBrowser(browser);
         await new Promise((done) => server.close(done));
       }
     },

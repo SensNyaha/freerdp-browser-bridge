@@ -2,6 +2,7 @@
 #include "../compat/span.hpp"
 #include "clipboard.hpp"
 #include "protocol.hpp"
+#include "../printers/cache_wire.hpp"
 #include <optional>
 
 namespace bridge::ipc {
@@ -16,7 +17,8 @@ struct OutputStats {
 class OutputQueue {
 public:
   static constexpr std::size_t control_capacity = 64;
-  static constexpr std::size_t max_records = control_capacity + 8;
+  static constexpr std::size_t cache_capacity = ::bridge::printers::rdpdr::maximum_pending_cache_events;
+  static constexpr std::size_t max_records = control_capacity + cache_capacity + 8;
   OutputQueue() = default;
   ~OutputQueue() { discard_all(); }
   explicit OutputQueue(OutputAudioCodec codec);
@@ -33,6 +35,8 @@ private:
   bool audio_locked_ = false;
   std::array<std::optional<Packet>, control_capacity> control_{};
   std::size_t head_ = 0, count_ = 0;
+  std::array<std::optional<Packet>, cache_capacity> cache_{};
+  std::size_t cache_head_ = 0, cache_count_ = 0;
   std::optional<Packet> audio_config_, audio_pcm_, cursor_shape_, cursor_meta_, video_;
   std::optional<Packet> clipboard_state_, clipboard_result_;
   std::optional<Packet> file_result_;

@@ -153,7 +153,37 @@ type SessionCreate = {
 - USB matching is declarative; never accept shell snippets or raw FreeRDP command text.
 - Custom static/dynamic channels must be on a server allowlist.
 - `tlsSecurityLevel` and `minimumTls` weakening options require privileged policy.
+- `diagnostics.freeRdpLogLevel` and `diagnostics.freeRdpLogFilters` enable
+  bounded native-redacted per-session FreeRDP diagnostic logging; default is
+  OFF. Effective settings require the worker capability and are refused on
+  older workers. See [logging contract](docs/CONNECTION_CORE.md#freerdp-diagnostic-logging).
 - Secrets are marked with schema metadata and redacted recursively in logs/errors.
+
+## Trusted host-printer admission (unreleased)
+
+The host-printer development branch adds an application-supplied second argument
+to `validateSessionConfig(value, { hostPrinterNames })`. It is not a field in the
+untrusted `SessionCreate` JSON. Omission remains deny-all. Up to 128 distinct,
+case-unambiguous aliases may be admitted; each requested host printer must have
+an explicit, exactly matching name. Other privileged settings remain refused.
+Queue/driver bindings and quotas are resolved separately by the trusted Node
+SDK; browser input cannot supply those bindings or enlarge the policy.
+
+This validates policy metadata only. Public 0.7.0 still has no physical printer
+capability. Native admission and actual printer/Windows-driver integration gates
+remain open. [Implementation scope and limits](DEVICE_REDIRECTION.md#mode-a-bridge-host-printer).
+
+## Idle session timeout
+
+`timeouts.idleSessionMs` is a trusted Node manager lifecycle setting, not a
+FreeRDP connection option. Valid values are integer milliseconds 1000 through
+86400000 or `null`; omission and `null` disable it. A connected session with no
+attached control or media lease closes through `closing` to `closed` after a
+full interval using ordinary joined cleanup and no public error. Attaching
+cancels the pending timer, and releasing the last attachment while connected
+restarts it. The manager removes the field before worker startup; the lower
+level worker connection API explicitly refuses it. Remote input inactivity and
+server-side RDP idle policy are not inferred.
 
 ## Target IP-family selection
 

@@ -78,6 +78,42 @@ async function withServer(options, run) {
     await rm(runtimeRoot, { recursive: true, force: true, maxRetries: 3 });
   }
 }
+test('HTTP host port audit stays with the host and records authenticated policy outcomes', async () => {
+  const events = [];
+  const localPath = '/dev/private-tty';
+  const options = {
+    sessions: {
+      hostSerial: { allow: [{ name: 'COM1', path: localPath }] },
+      hostPortAudit: (event) => {
+        events.push(event);
+      },
+      workerFactory: () => {
+        const worker = new FakeSessionWorker();
+        worker.bindHostPorts = () => {};
+        return worker;
+      },
+    },
+  };
+  await withServer(options, async ({ request, logs }) => {
+    const payload = (name) => ({
+      ...config(),
+      redirection: { serial: [{ name }] },
+    });
+    const denied = await request('POST', '/v1/sessions', payload('COM2'));
+    assert.equal(denied.statusCode, 400);
+    const allowed = await request('POST', '/v1/sessions', payload('COM1'));
+    assert.equal(allowed.statusCode, 202);
+    assert.deepEqual(events, [
+      { type: 'host-port.policy', device: 'serial', outcome: 'deny' },
+      { type: 'host-port.policy', device: 'serial', outcome: 'allow' },
+    ]);
+    for (const output of [denied.body, allowed.body, logs.join('')]) {
+      assert(!output.includes('host-port.policy'));
+      assert(!output.includes(localPath));
+    }
+  });
+});
+
 test('HTTP capability: deferred file clipboard is false and refuses before fake backend start', async () => {
   const workers = [];
   const workerFactory = () => {

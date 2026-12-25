@@ -81,6 +81,30 @@ jobs:
         env:
           BRIDGE_TEST_BINARY_DIR: build/sanitizers
           BRIDGE_INVENTORY_FRAMED_ONLY: '1'
+      - name: Prepare private CUPS scheduler tools without installing a service
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends libcups2t64 libavahi-client3 libpaper1 libsnapd-glib-2-1
+          cups_tools="$(mktemp -d "${RUNNER_TEMP}/bridge-cups-tools.XXXXXX")"
+          mkdir "$cups_tools/packages" "$cups_tools/root"
+          cd "$cups_tools/packages"
+          apt-get download cups-daemon cups-common cups-server-common
+          for package in ./*.deb; do
+            dpkg-deb --show "$package"
+            sha256sum "$package"
+            dpkg-deb --extract "$package" "$cups_tools/root"
+          done
+          {
+            echo "BRIDGE_CUPSD_EXECUTABLE=$cups_tools/root/usr/sbin/cupsd"
+            echo "BRIDGE_CUPS_EXEC_HELPER=$cups_tools/root/usr/lib/cups/daemon/cups-exec"
+            echo "BRIDGE_CUPS_DATA_DIR=$cups_tools/root/usr/share/cups"
+          } >> "$GITHUB_ENV"
+      - name: Actual unprivileged CUPS scheduler and exact owned file capture
+        run: node --test tests/integration/cups-scheduler.test.mjs
+        env:
+          BRIDGE_TEST_BINARY_DIR: build/sanitizers
+          BRIDGE_ACTUAL_CUPSD_TEST: '1'
       - run: cmake --preset fuzz -DCMAKE_CXX_COMPILER=clang++-18 && cmake --build --preset fuzz && node scripts/seed-fuzz.mjs && build/fuzz/ipc-fuzz build/fuzz/corpus -max_total_time=20 -timeout=5 -rss_limit_mb=512 -max_len=65600
       - run: node scripts/seed-audin-fuzz.mjs && build/fuzz/audin-fuzz build/fuzz/audin-corpus -max_total_time=20 -timeout=5 -rss_limit_mb=512 -max_len=16384
       - run: node scripts/seed-dvc-bounds-fuzz.mjs && build/fuzz/dvc-bounds-fuzz build/fuzz/dvc-bounds-corpus -max_total_time=20 -timeout=5 -rss_limit_mb=512 -max_len=16384
@@ -95,3 +119,9 @@ jobs:
       - run: node scripts/seed-clipboard-ingress-fuzz.mjs && build/fuzz/clipboard-ingress-fuzz build/fuzz/clipboard-ingress-corpus -max_total_time=20 -timeout=5 -max_len=16384 -rss_limit_mb=512
       - run: node scripts/seed-clipboard-wire-fuzz.mjs && build/fuzz/clipboard-wire-fuzz build/fuzz/clipboard-wire-corpus -max_total_time=20 -timeout=5 -max_len=16384 -rss_limit_mb=512
       - run: node scripts/seed-device-inventory-fuzz.mjs && build/fuzz/device-inventory-fuzz build/fuzz/device-inventory-corpus -max_total_time=20 -timeout=5 -max_len=65536 -rss_limit_mb=512
+      - run: node scripts/seed-host-printers-fuzz.mjs && build/fuzz/host-printers-fuzz build/fuzz/host-printers-corpus -max_total_time=20 -timeout=5 -max_len=16384 -rss_limit_mb=512
+      - run: node scripts/seed-host-printer-jobs-fuzz.mjs && build/fuzz/host-printer-jobs-fuzz build/fuzz/host-printer-jobs-corpus -max_total_time=20 -timeout=5 -max_len=16384 -rss_limit_mb=512
+      - run: node scripts/seed-host-printer-wire-fuzz.mjs && build/fuzz/host-printer-wire-fuzz build/fuzz/host-printer-wire-corpus -max_total_time=20 -timeout=5 -max_len=1048622 -rss_limit_mb=512
+      - run: node scripts/seed-host-printer-cache-fuzz.mjs && build/fuzz/host-printer-cache-fuzz build/fuzz/host-printer-cache-corpus -max_total_time=20 -timeout=5 -max_len=545042 -rss_limit_mb=512
+      - run: node scripts/seed-cups-wire-fuzz.mjs && build/fuzz/cups-wire-fuzz build/fuzz/cups-wire-corpus -max_total_time=20 -timeout=5 -max_len=16384 -rss_limit_mb=512
+      - run: node scripts/seed-spool-wire-fuzz.mjs && build/fuzz/spool-wire-fuzz build/fuzz/spool-wire-corpus -max_total_time=20 -timeout=5 -max_len=65537 -rss_limit_mb=512

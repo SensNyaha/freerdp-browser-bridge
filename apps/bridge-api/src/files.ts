@@ -6,6 +6,7 @@ import { discardRejectedFileBody } from './file-refusal.js';
 import {
   FileError,
   type SessionManager,
+  type FileDownload,
   type Principal,
 } from '@freerdp-bridge/node';
 
@@ -283,60 +284,111 @@ export function registerFileRoutes(
     },
     async (request, reply) => {
       const files = manager.files(request.params.id, identity(request.raw));
-      if (request.headers.range !== undefined)
-        throw new FileError('FILE_INVALID');
-      const client = peer(request, reply);
-      let download: Awaited<ReturnType<typeof files.download>>;
-      try {
-        download = await files.download(request.params.fileId, client.signal);
-        // A zero-length HTTP response completes with its headers alone.
-        if (download.file.size === 0) await download.close();
-      } catch (error) {
-        client.release();
-        throw error;
-      }
-      const stream = Readable.from(
-        (async function* () {
-          try {
-            let remaining = download.file.size;
-            while (remaining > 0) {
-              const bytes = await download.read();
-              remaining -= bytes.length;
-              // Content-Length lets clients finish before stream EOF. Retire the
-              // native transaction before publishing its last bytes as complete.
-              if (remaining === 0) {
-                try {
-                  await download.close();
-                } catch (error) {
-                  bytes.fill(0);
-                  throw error;
-                }
-              }
-              // The socket may retain this buffer after the iterator resumes.
-              yield bytes;
-            }
-          } finally {
-            await download.close();
-          }
-        })(),
-        { objectMode: false, highWaterMark: 65536 },
+      return streamDownload(request, reply, (signal) =>
+        files.download(request.params.fileId, signal),
       );
-      const interrupted = () =>
-        stream.destroy(new FileError('FILE_UNAVAILABLE'));
-      download.signal.addEventListener('abort', interrupted, { once: true });
-      stream.once('close', () => {
-        client.release();
-        download.signal.removeEventListener('abort', interrupted);
-        void download.close().catch(() => {});
-      });
-      if (download.signal.aborted) interrupted();
-      return reply
-        .type('application/octet-stream')
-        .header('Content-Length', download.file.size)
-        .header('Content-Disposition', disposition(download.file.name))
-        .header('X-Content-Type-Options', 'nosniff')
-        .header('Content-Encoding', 'identity')
-        .send(stream);
     },
   );
+  server.get<{ Params: Static<typeof params> }>(
+    '/v1/sessions/:id/print-jobs',
+    {
+      exposeHeadRoute: false,
+      config: { requiresIdentity: true },
+      schema: { params },
+    },
+    async (request, reply) => {
+      const jobs = manager.listPrintJobs(
+        request.params.id,
+        identity(request.raw),
+      );
+      return reply.header('Cache-Control', 'no-store').send({ jobs });
+    },
+  );
+  const printParams = Type.Object(
+    { id: token(), jobId: token() },
+    { additionalProperties: false },
+  );
+  server.get<{ Params: Static<typeof printParams> }>(
+    '/v1/sessions/:id/print-jobs/:jobId',
+    {
+      exposeHeadRoute: false,
+      config: { requiresIdentity: true },
+      schema: { params: printParams },
+    },
+    async (request, reply) => {
+      const owner = identity(request.raw);
+      return streamDownload(
+        request,
+        reply,
+        (signal) =>
+          manager.downloadPrintJob(
+            request.params.id,
+            owner,
+            request.params.jobId,
+            signal,
+          ),
+        true,
+      );
+    },
+  );
+}
+async function streamDownload(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  open: (signal: AbortSignal) => Promise<FileDownload>,
+  noStore = false,
+) {
+  if (request.headers.range !== undefined) throw new FileError('FILE_INVALID');
+  const client = peer(request, reply);
+  let download: FileDownload;
+  try {
+    download = await open(client.signal);
+    // A zero-length HTTP response completes with its headers alone.
+    if (download.file.size === 0) await download.close();
+  } catch (error) {
+    client.release();
+    throw error;
+  }
+  const stream = Readable.from(
+    (async function* () {
+      try {
+        let remaining = download.file.size;
+        while (remaining > 0) {
+          const bytes = await download.read();
+          remaining -= bytes.length;
+          // Content-Length lets clients finish before stream EOF. Retire the
+          // native transaction before publishing its last bytes as complete.
+          if (remaining === 0) {
+            try {
+              await download.close();
+            } catch (error) {
+              bytes.fill(0);
+              throw error;
+            }
+          }
+          // The socket may retain this buffer after the iterator resumes.
+          yield bytes;
+        }
+      } finally {
+        await download.close();
+      }
+    })(),
+    { objectMode: false, highWaterMark: 65536 },
+  );
+  const interrupted = () => stream.destroy(new FileError('FILE_UNAVAILABLE'));
+  download.signal.addEventListener('abort', interrupted, { once: true });
+  stream.once('close', () => {
+    client.release();
+    download.signal.removeEventListener('abort', interrupted);
+    void download.close().catch(() => {});
+  });
+  if (download.signal.aborted) interrupted();
+  const response = reply
+    .type('application/octet-stream')
+    .header('Content-Length', download.file.size)
+    .header('Content-Disposition', disposition(download.file.name))
+    .header('X-Content-Type-Options', 'nosniff')
+    .header('Content-Encoding', 'identity');
+  if (noStore) response.header('Cache-Control', 'no-store');
+  return response.send(stream);
 }

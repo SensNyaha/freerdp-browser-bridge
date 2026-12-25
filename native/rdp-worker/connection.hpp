@@ -12,6 +12,21 @@
 #include "../files/service.hpp"
 #include "../files/rdpdr_device.hpp"
 #include "../files/rdpdr_static.hpp"
+#include "../ports/host_ports.hpp"
+#include "../ports/rdpdr_device.hpp"
+#include "../printers/cache_handoff.hpp"
+#include "../printers/cache_outbox.hpp"
+#include "../printers/dispatch.hpp"
+#ifdef BRIDGE_WITH_CUPS_PRINTER_BACKEND
+#include "../printers/cups.hpp"
+#endif
+#ifdef BRIDGE_WITH_WINSPOOL_PRINTER_BACKEND
+#include "../printers/winspool.hpp"
+#endif
+#ifdef BRIDGE_WITH_HOST_PRINTER_CORE
+#include "../printers/rdpdr_device.hpp"
+#include "../printers/browser_spool.hpp"
+#endif
 #include "certificate.hpp"
 #include "connection_config.hpp"
 #include "contacts.hpp"
@@ -24,19 +39,33 @@
 #include "input.hpp"
 #include "jpeg.hpp"
 #include "pipeline_stats.hpp"
+#include "proxy_tunnel.hpp"
 #include "rdpei_plugin.hpp"
 #include "video_encoder.hpp"
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <exception>
 #include <freerdp/client.h>
 #include <freerdp/config.h>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
+#include <vector>
 #include <winpr/synch.h>
+
+#if (defined(_WIN32) || defined(__linux__)) && defined(CHANNEL_RDPDR_CLIENT) && defined(CHANNEL_DRIVE_CLIENT) && \
+    defined(CHANNEL_RDPSND_CLIENT)
+// The bridge owns serial DEVICE callbacks. Parallel requires its own bit.
+#define BRIDGE_HOST_SERIAL_PORTS 1
+#ifdef __linux__
+#define BRIDGE_HOST_PARALLEL_PORTS 1
+#endif
+#endif
 
 namespace bridge {
 enum class RdpState : std::uint16_t { connecting = 1, awaiting_user, connected, closed, failed };
@@ -49,6 +78,17 @@ enum class RdpError : std::uint16_t {
   protocol,
   cancelled,
   disconnect
+};
+// A trusted host-port selection was refused before any device is retained.
+class PortConfigurationError final : public std::exception {
+public:
+  const char *what() const noexcept override { return "Host port configuration refused"; }
+};
+// Trusted runtime construction only, never session JSON or peer-selected code.
+// Ordinary workers supply none until printer resource/platform gates pass.
+struct HostPrinterServices {
+  printers::Backend *backend = nullptr;
+  printers::rdpdr::Signal stop;
 };
 class Connection {
   struct Context {
@@ -84,8 +124,38 @@ class Connection {
   std::unique_ptr<files::rdpdr::Registration> drive_registration_;
   std::unique_ptr<files::rdpdr::StaticGate> drive_gate_;
   std::unique_ptr<files::rdpdr::ReceiveGuard> drive_receive_;
+  // Keep admitted backends and their SDK device wrappers alive through context_
+  // destruction, including the final DEVICE.Free callbacks.
+  std::vector<bridge::ports::AdmittedHostPort> ports_;
+  std::unique_ptr<bridge::ports::rdpdr::Registration> port_registration_;
+#ifdef BRIDGE_WITH_HOST_PRINTER_CORE
+  // Keep the host backend alive until its Registration/Dispatch ownership is retired.
+#ifdef BRIDGE_WITH_CUPS_PRINTER_BACKEND
+  std::unique_ptr<printers::CupsBackend> cups_printer_backend_;
+  static void stop_cups_printer_backend(void *) noexcept;
+#endif
+#ifdef BRIDGE_WITH_WINSPOOL_PRINTER_BACKEND
+  std::unique_ptr<printers::WinspoolBackend> winspool_printer_backend_;
+  static void stop_winspool_printer_backend(void *) noexcept;
+#endif
+  bool spool_prepared_ = false;
+  std::weak_ptr<files::Sandbox> spool_store_;
+  std::unique_ptr<printers::BrowserSpoolBackend> spool_backend_;
+  std::unique_ptr<printers::rdpdr::Registration> printer_registration_;
+  std::unique_ptr<printers::rdpdr::CacheOutbox> printer_outbox_;
+  files::rdpdr::Provider *printer_provider_ = nullptr; // RDP thread only.
+#endif
   ContextPtr context_;
   files::FileService *files_ = nullptr; // Trusted caller outlives this Connection.
+  const HostPrinterServices printer_services_;
+  printers::rdpdr::CacheHandoff printer_handoff_;
+  bool printer_prepared_ = false;
+  std::uint32_t printer_wait_ms_ = 2000;
+  bool accept_printer_cache();
+  void service_printer_cache(bool ending = false);
+  void service_printer_resources(bool ending = false);
+  bool finish_printer_cache(bool clean_connection) noexcept;
+  static void wake_printer(void *) noexcept;
   std::function<void(const ipc::Packet &)> send_;
   audio::PcmPublisher::TrySend audio_send_;
   audio::PcmPublisher::TryDiscard audio_discard_;
@@ -106,17 +176,30 @@ class Connection {
   void service_microphone_reset(bool ending = false);
   std::optional<ipc::ConnectionConfig> config_;
   bool supplied_ = false, started_ = false;
+  std::array<std::uint8_t, 510> proxy_credentials_{};
+  std::uint8_t proxy_username_size_ = 0, proxy_password_size_ = 0;
+  unsigned host_port_audit_ = 0;
   std::atomic<bool> stopping_{false}, timed_out_{false}, finished_{false};
+  pTransportConnectLayer connect_layer_ = nullptr;
+  std::chrono::steady_clock::time_point connect_deadline_{};
   std::thread thread_;
   std::mutex mutex_;
   std::condition_variable condition_;
   std::uint64_t challenge_ = 0;
   std::optional<CertificateCheck> certificate_;
   std::optional<bool> decision_;
+  bool peer_reported_ = false; // Serialized RDP-thread certificate observation, once per worker.
+  int accept_peer(const CertificateCheck &, std::uint16_t);
   std::atomic<RdpError> reason_{RdpError::none};
   std::mutex media_mutex_;
   HANDLE media_event_ = nullptr;
   std::atomic<bool> connected_{false};
+  std::mutex printer_resource_mutex_;
+  std::array<std::uint64_t, 16> printer_resource_requests_{};
+  std::size_t printer_resource_head_ = 0, printer_resource_count_ = 0;
+  std::uint64_t active_printer_resource_request_ = 0;
+  std::uint64_t printer_resource_after_sequence_ = 0;
+  bool printer_resource_sample_requested_ = false;
   std::uint64_t frame_request_ = 0, requested_revision_ = 0;
   media::DirtyRegions dirty_;
   std::unique_ptr<media::Gfx> gfx_ = std::make_unique<media::Gfx>();
@@ -168,6 +251,8 @@ class Connection {
   static BOOL receive_delegated(freerdp *, UINT16, const BYTE *, std::size_t, UINT32, std::size_t);
   static BOOL receive_clipboard(freerdp *, UINT16, const BYTE *, std::size_t, UINT32, std::size_t);
   static BOOL pre_connect(freerdp *instance);
+  static rdpTransportLayer *connect_proxy(rdpTransport *transport, const char *host,
+                                          int port, DWORD timeout) noexcept;
   static BOOL load_channels(freerdp *instance);
   static void channel_connected(void *context, const ChannelConnectedEventArgs *event);
   static void channel_disconnected(void *context, const ChannelDisconnectedEventArgs *event);
@@ -185,11 +270,17 @@ public:
   explicit Connection(std::function<void(const ipc::Packet &)> send,
                       audio::PcmPublisher::TrySend audio_send = {},
                       audio::PcmPublisher::TryDiscard audio_discard = {},
-                      clipboard::WorkerSession::Send clipboard_send = {}, files::FileService *files = nullptr);
+                      clipboard::WorkerSession::Send clipboard_send = {}, files::FileService *files = nullptr,
+                      HostPrinterServices printers = {});
   ~Connection();
   void configure(::bridge::compat::span<const std::uint8_t> payload);
   void secret(::bridge::compat::span<const std::uint8_t> payload);
-  void start();
+  void start(unsigned host_port_audit = 0);
+  printers::rdpdr::CacheSetupStatus prepare_printer_cache(compat::span<const std::uint8_t>, bool spool = false);
+  printers::rdpdr::CacheSetupStatus drain_printer_cache();
+  void request_printer_resources(std::uint64_t);
+  void supply_printer_cache(std::uint64_t,compat::span<const std::uint8_t>);
+  void commit_printer_cache(std::uint64_t,compat::span<const std::uint8_t>);
   void decide(::bridge::compat::span<const std::uint8_t> payload);
   bool capture(std::uint64_t request, ::bridge::compat::span<const std::uint8_t> payload, bool avc);
   unsigned enqueue_input(std::uint64_t request, ::bridge::compat::span<const std::uint8_t> payload,

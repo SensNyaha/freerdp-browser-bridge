@@ -68,6 +68,7 @@ const certificateResponse = TypeCompiler.Compile(
       challenge: Type.String({ pattern: '^[1-9][0-9]{0,19}$' }),
       fingerprint: Type.String({ pattern: '^sha256:[0-9a-f]{64}$' }),
       accept: Type.Boolean(),
+      remember: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),
@@ -158,6 +159,10 @@ export function installSessionWebSockets(
         if (entry.channel === 'control')
           send(ws, value.type, displayData(value.display, value.resizing));
         else entry.display?.(value.display, value.resizing ?? false);
+        continue;
+      }
+      if (value.type === 'printer.job.ready' && value.printJob) {
+        if (entry.channel === 'control') send(ws, value.type, value.printJob);
         continue;
       }
       if (value.touch) {
@@ -516,13 +521,16 @@ export function installSessionWebSockets(
                 retryable: false,
               });
             } else {
-              void lease.respondCertificate(data.data).catch(() => {
-                send(ws, 'session.error', {
-                  code: 'CERTIFICATE_PROMPT_STALE',
-                  message: 'Certificate prompt is stale or unavailable',
-                  retryable: false,
+              void lease
+                .respondCertificate(data.data)
+                .catch((error: unknown) => {
+                  const failure = publicSessionError(error).failure;
+                  send(ws, 'session.error', {
+                    code: failure.code,
+                    message: failure.message,
+                    retryable: failure.retryable,
+                  });
                 });
-              });
             }
             return;
           }

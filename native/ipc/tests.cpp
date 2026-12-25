@@ -357,6 +357,34 @@ TEST_CASE("class limits and exact payload lengths") {
   REQUIRE_THROWS_AS(encode({Kind::hello, 1, std::vector<std::uint8_t>(7)}), ProtocolError);
   REQUIRE_THROWS_AS(encode({Kind::heartbeat, 1, {0}}), ProtocolError);
 }
+TEST_CASE("printer cache prepare and drain controls have fixed payloads and nonzero correlations") {
+  for (const auto &[kind, size] : {std::pair{Kind::printer_cache_prepare, std::size_t{8}},
+                                   {Kind::printer_cache_prepare_result, 16},
+                                   {Kind::printer_cache_drain, 0},
+                                   {Kind::printer_cache_drain_result, 16}}) {
+    auto packet = encode({kind, 9, std::vector<std::uint8_t>(size)});
+    const auto header = decode_header(::bridge::compat::span(packet).first(header_bytes));
+    REQUIRE(header.kind == kind);
+    REQUIRE(header.request_id == 9);
+    REQUIRE(header.length == size);
+    for (const auto bad : {size == 0 ? std::size_t{1} : size - 1, size + 1})
+      REQUIRE_THROWS_AS(encode({kind, 9, std::vector<std::uint8_t>(bad)}), ProtocolError);
+    REQUIRE_THROWS_AS(encode({kind, 0, std::vector<std::uint8_t>(size)}), ProtocolError);
+  }
+}
+TEST_CASE("printer resource sampling uses fixed private payloads and nonzero correlations") {
+  for (const auto &[kind, size] : {std::pair{Kind::printer_resource_sample, std::size_t{0}},
+                                   {Kind::printer_resource_snapshot, std::size_t{52}}}) {
+    auto packet = encode({kind, 9, std::vector<std::uint8_t>(size)});
+    const auto header = decode_header(::bridge::compat::span(packet).first(header_bytes));
+    REQUIRE(header.kind == kind);
+    REQUIRE(header.request_id == 9);
+    REQUIRE(header.length == size);
+    for (const auto bad : {size == 0 ? std::size_t{1} : size - 1, size + 1})
+      REQUIRE_THROWS_AS(encode({kind, 9, std::vector<std::uint8_t>(bad)}), ProtocolError);
+    REQUIRE_THROWS_AS(encode({kind, 0, std::vector<std::uint8_t>(size)}), ProtocolError);
+  }
+}
 TEST_CASE("HELLO rejects incompatible version ranges and unknown required features") {
   const std::vector<std::uint8_t> valid{0, 1, 0, 1, 0, 0, 0, 0};
   REQUIRE_NOTHROW(validate_hello(valid));

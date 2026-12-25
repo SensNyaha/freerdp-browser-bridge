@@ -1,3 +1,4 @@
+import { closeOwnedBrowser } from '../fixtures/browser-close.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
@@ -431,7 +432,7 @@ for (const mode of ['bidirectional', 'server-to-browser', 'browser-to-server'])
         assert.equal(await page.locator('#clipboard-html').isHidden(), true);
         assert.deepEqual(errors, []);
       } finally {
-        await browser?.close();
+        await closeOwnedBrowser(browser);
         await server.close();
         worker.htmlBody.fill(0);
         worker.plain.fill(0);

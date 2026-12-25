@@ -89,10 +89,13 @@ fingerprint dialog offers accept-for-this-session or reject, without enabling
 TOFU/persistent trust/ignore. Video choice belongs to viewer negotiation and
 is not passed as unsupported native `media.videoCodec`.
 
-Gateway/proxy, reconnect, image/file clipboard, files/drives, printers, smartcard,
-serial/parallel, USB and RemoteApp are listed as unavailable in the current
-backend. Their original implementation stages/gates remain required. This does
-not claim a complete Remmina clone or turn a compiled addin into device support.
+Gateway, proxy, image/file clipboard, files/drives, printers, smartcard,
+serial/parallel, USB and RemoteApp are listed as unavailable in the reference
+form; proxy routes are supported through the typed API. The manager accepts
+opt-in reconnect for plain desktop sessions, but the reference form does not
+expose reconnect controls yet. Their original implementation stages/gates remain
+required. This does not claim a complete Remmina clone or turn a compiled addin
+into device support.
 
 ## HTML development workflow
 

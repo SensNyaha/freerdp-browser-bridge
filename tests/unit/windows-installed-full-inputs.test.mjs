@@ -8,11 +8,13 @@ import {
   readFile,
   writeFile,
   readdir,
+  lstat,
   unlink,
   rmdir,
 } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { downloadWindowsInstalledMsi } from '../fixtures/windows-installed-full-download.mjs';
 import {
@@ -28,6 +30,105 @@ import {
 
 const refused = { message: 'OWNED_INSTALLED_INPUT_REFUSED' };
 const version = '0.6.0';
+async function presentDirectoryEntries(directory, snapshot) {
+  const entries =
+    snapshot ?? (await readdir(directory, { withFileTypes: true }));
+  const present = [];
+  for (const entry of entries) {
+    try {
+      await lstat(join(directory, entry.name));
+      present.push(entry);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  return present;
+}
+
+async function observeEmptyDirectory(directory, remove) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const entries = await presentDirectoryEntries(directory);
+    if (entries.length === 0) {
+      if (!remove) return;
+      try {
+        await remove(directory);
+        return;
+      } catch (error) {
+        if (error.code !== 'ENOTEMPTY' || attempt === 19) throw error;
+      }
+    } else if (attempt === 19) {
+      assert.deepEqual(entries, []);
+    }
+    // Observe transient Windows namespace entries; never unlink them.
+    // Both live children and delete-pending rmdir failures exhaust this bound.
+    await delay(5);
+  }
+}
+
+test('owned directory observation distinguishes vanished names from live foreign files', async () => {
+  const directory = await mkdtemp(
+    join(await realpath(tmpdir()), 'bridge-msi-observation-'),
+  );
+  const file = join(directory, 'OWNED-OTHER.MSI.tmp');
+  let created = false;
+  try {
+    await writeFile(file, 'owned-observation', { flag: 'wx' });
+    created = true;
+    const snapshot = await readdir(directory, { withFileTypes: true });
+    await unlink(file);
+    created = false;
+    assert.deepEqual(await presentDirectoryEntries(directory, snapshot), []);
+    await writeFile(file, 'owned-observation', { flag: 'wx' });
+    created = true;
+    assert.deepEqual(
+      (await presentDirectoryEntries(directory)).map((entry) => entry.name),
+      ['OWNED-OTHER.MSI.tmp'],
+    );
+    assert.equal(await readFile(file, 'utf8'), 'owned-observation');
+  } finally {
+    if (created) await unlink(file);
+    await rmdir(directory);
+  }
+});
+
+test('empty directory removal bounds delete-pending retries and preserves live foreign files', async () => {
+  const directory = await mkdtemp(
+    join(await realpath(tmpdir()), 'bridge-msi-removal-'),
+  );
+  const file = join(directory, 'OWNED-OTHER.MSI.tmp');
+  let created = false;
+  let removed = false;
+  try {
+    await writeFile(file, 'owned-removal', { flag: 'wx' });
+    created = true;
+    await assert.rejects(observeEmptyDirectory(directory, rmdir), {
+      code: 'ERR_ASSERTION',
+    });
+    assert.equal(await readFile(file, 'utf8'), 'owned-removal');
+    await unlink(file);
+    created = false;
+    let attempts = 0;
+    await assert.rejects(
+      observeEmptyDirectory(directory, async () => {
+        attempts++;
+        throw Object.assign(new Error('owned-busy'), { code: 'ENOTEMPTY' });
+      }),
+      { code: 'ENOTEMPTY' },
+    );
+    assert.equal(attempts, 20);
+    attempts = 0;
+    await observeEmptyDirectory(directory, async () => {
+      if (++attempts === 1)
+        throw Object.assign(new Error('owned-pending'), { code: 'ENOTEMPTY' });
+    });
+    assert.equal(attempts, 2);
+    await observeEmptyDirectory(directory, rmdir);
+    removed = true;
+  } finally {
+    if (created) await unlink(file);
+    if (!removed) await rmdir(directory);
+  }
+});
 test('installed metadata observations require ordered bounded byte/count records', () => {
   const request = { sequence: 1, entries: 1, minimum: 393216 };
   assert.equal(windowsInstalledStagingRequest(request, 1), request);
@@ -354,7 +455,7 @@ test('public MSI download bounds redirects and bytes, checks SHA256 and never re
         downloadWindowsInstalledMsi(descriptor, directory, fetcher),
         { message: 'OWNED_INSTALLED_DOWNLOAD_REFUSED' },
       );
-      assert.deepEqual(await readdir(directory), []);
+      await observeEmptyDirectory(directory);
     }
     let contacts = 0;
     await assert.rejects(
@@ -391,12 +492,13 @@ test('public MSI download bounds redirects and bytes, checks SHA256 and never re
     await unlink(target);
   } finally {
     // Only this newly allocated directory and its one fixed test filename.
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      assert.equal(entry.name, descriptor.name);
-      assert.ok(entry.isFile());
-      await unlink(join(directory, entry.name));
+    for (const entry of await presentDirectoryEntries(directory)) {
+      if (entry.name === descriptor.name) {
+        assert.ok(entry.isFile());
+        await unlink(join(directory, entry.name));
+      }
     }
-    await rmdir(directory);
+    await observeEmptyDirectory(directory, rmdir);
   }
 });
 

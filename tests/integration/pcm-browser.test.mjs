@@ -1,3 +1,4 @@
+import { closeOwnedBrowser } from '../fixtures/browser-close.mjs';
 import { listenBrowserHttp } from '../fixtures/browser-port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -265,7 +266,7 @@ test(
         server.closeAllConnections();
         phase = 'browser-close';
         try {
-          await browser?.close();
+          await closeOwnedBrowser(browser);
         } finally {
           phase = 'server-close';
           await new Promise((resolve) => server.close(resolve));

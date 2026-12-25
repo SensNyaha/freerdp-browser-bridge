@@ -81,6 +81,20 @@ Messages supplied explicitly by trusted application code must still be constant
 and must never interpolate credentials; key-based redaction cannot identify
 secrets embedded in arbitrary free text. [Regression evidence](docs/history/iterations/201-250.md#iteration-216).
 
+For explicit per-session FreeRDP diagnostic logging (`diagnostics`), the worker
+is configured only after capability negotiation and defaults to OFF. The
+native worker redacts configured password/proxy credential bytes and known
+secret-bearing key prefixes, replaces control/non-ASCII bytes and bounds each
+record to 512 printable ASCII bytes before private stderr emission. This
+redaction is bounded best-effort and cannot identify arbitrary secrets embedded
+in free text; TRACE requires explicit host opt-in. Raw stderr is discarded by
+Node, and only validated `BRIDGE_LOG` lines may reach optional host-only
+callback sinks. Such log records are not persisted by the bridge and must not
+be exposed through public session events, browser attachments, metrics or
+shared untrusted logs. Exact credential copies used for redaction are wiped
+when connect settles; key-pattern redaction and configured logging remain
+active through the connected session and are disabled when the worker retires.
+
 For authorized local development, `node scripts/audit-local-artifact-secrets.mjs`
 checks the current Linux release inputs and SPDX artifacts for the ignored lab
 password in UTF8 and UTF16LE. It streams decompressed archive contents without

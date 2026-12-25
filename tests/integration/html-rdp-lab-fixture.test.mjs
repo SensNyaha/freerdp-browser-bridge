@@ -1,3 +1,4 @@
+import { closeOwnedBrowser } from '../fixtures/browser-close.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -103,7 +104,7 @@ test(
         text: false,
       });
     } finally {
-      await browser.close();
+      await closeOwnedBrowser(browser);
     }
   },
 );
@@ -274,7 +275,7 @@ test(
       );
       assert.deepEqual(errors, []);
     } finally {
-      await browser?.close();
+      await closeOwnedBrowser(browser);
       await server.close();
       worker.htmlBody.fill(0);
       worker.plain.fill(0);

@@ -3,7 +3,9 @@
 Begin after the named [practical MVP acceptance](MVP_ACCEPTANCE.md). This is a
 plan, not implementation or acceptance of the deferred features. The normative
 requirements and existing statuses remain in [TODO](../TODO.md), SPECIFICATION
-and accepted ADRs. Do not expand the current MVP delivery further.
+and accepted ADRs. Outstanding runtime/device checks are listed in the
+[V1.0.0 acceptance matrix](V1_ACCEPTANCE_MATRIX.md). Feature implementation can
+continue on separate branches while unavailable live checks remain open.
 
 1. **Complete remaining core profiles and Stage 7.** Preserve the accepted
    desktop/input/audio/Clipboard regressions. Investigate a recurrent Get refusal

@@ -1,16 +1,18 @@
 # TODO — implementation plan
 
-Current public capability release: **0.6.0**, managed HTTP files and redirected
-sandbox drives. Private immutable `v0.6.0` is `98b8f46`; the public core tag is
-`21b4091`. All ten exact npm packages are latest 0.6.0, all five OIDC workflows
-and GitHub Releases pass, and eight fresh registry-only projects pass on
-Windows/Linux (15 native file profiles, synthetic RDP state explicitly named).
-Seven final standalone files are downloaded and verified. Public DEB/RPM
-0.5.0 upgrades and actual installed-service file/RDP checks pass Astra 1.7.5 /
-RED OS 7.3, separately from hosted Windows/Ubuntu installer acceptance.
-Named Windows application and portable/XRDP evidence retains exact native
-byte identities. [Public delivery, hashes and limits](docs/RELEASE_0_6_0.md#public-delivery).
-Full Stage 7/V1, OS file clipboard and unaccepted resource/device gates remain open.
+Current public capability release: **0.7.0**, bounded bridge-host device
+metadata inventory through the SDK, four adapters and standalone operator CLI.
+Private immutable `v0.7.0` is `afc7f40`, merged into `master` at `52db030`;
+the public core tag is `dbf6ca5`. All ten exact npm packages are latest 0.7.0,
+all five OIDC workflows/Releases pass, and eight fresh registry consumers pass
+on Windows/Linux (12 inventory and 15 synthetic-RDP managed-file profiles).
+Seven final standalone files and public checksum/manifest identities are
+verified. Final 0.6.0-to-0.7.0 upgrades pass Windows Server 2025, Ubuntu 24.04,
+Astra 1.7.5 and RED OS 7.3, including Linux service-account inventory.
+Published native NTFS exhaustion and installed Windows MSI/LocalService/
+loopback-RDP qualification also pass. Owned GNU test contexts are removed.
+[Public delivery, exact hashes and limits](docs/RELEASE_0_7_0.md#public-delivery).
+Physical redirection, OS file clipboard and the remaining Stage 8/V1 gates remain open.
 
 ## Earlier delivery checkpoints
 
@@ -1919,7 +1921,7 @@ a native backend creation returns 501. [Contract](docs/SESSION_API.md),
 - [x] DONE on Windows — Custom RDP_CLIENT_ENTRY_POINTS and bridge context, headless connection callbacks, WinSock initialization; actual XRDP activation and native lifecycle tests pass.
 - [~] IN PROGRESS — Public settings mapper supports host/port, password credentials, auto/NLA/TLS, minimum TLS, initial display, deadlines and native video quality/FPS profiles. Broader settings remain explicit unsupported errors. [Quality contract](docs/VIDEO_QUALITY.md).
 - [~] IN PROGRESS — Supplied credentials/auth callback are implemented; interactive replacement prompts remain TODO.
-- [~] IN PROGRESS — Strict chain/name validation and one-session certificate prompts pass native/HTTP/WS tests. Persistent trust/TOFU and changed-certificate history remain TODO.
+- [~] IN PROGRESS — Strict chain/name validation, one-session certificate prompts and explicit trusted-host persistent trust pass linked/Node tests and live Astra 1.7.4 / 1.7.5 and RED OS 7.3 reconnect checks. Expired certificates are refused before prompting; changed fingerprints, wrong-name matches and removal paths are fixed. Exact native compiler/toolchain profiles and wider Windows server profiles remain open.
 - [~] IN PROGRESS — Load addins and connect: historical XRDP activation/heartbeat
   remains verified. The restored Windows RDP endpoint passes strict certificate
   refusal and a separately approved session-only connection. The private native
@@ -1953,7 +1955,7 @@ a native backend creation returns 501. [Contract](docs/SESSION_API.md),
 - [x] DONE for connection failure HTTP snapshots — The fake-backend Fastify test also checks fixed connection, authentication, certificate, timeout, cancellation and protocol failures through GET snapshots, including exact messages and retryability. This is API propagation coverage, not real-server emission. [Evidence](docs/history/iterations/351-400.md#iteration-357).
 - [x] DONE for renewed Windows endpoint activation — After explicit one-session approval of the new exact certificate fingerprint, the native helper connects, captures a 1024×768 JPEG, exchanges heartbeat and joins cleanup with an empty runtime directory. This does not accept the broader graphics/input/audio/application/device gates. [Evidence](docs/history/iterations/301-350.md#iteration-346).
 - [~] IN PROGRESS — Stable connect/auth/certificate/timeout/disconnect failures are implemented; remaining remote ERRINFO reasons and broader Windows server/application profiles need actual integration acceptance.
-- [~] IN PROGRESS — Graceful disconnect and cancellation verified; reconnect remains unsupported.
+- [~] IN PROGRESS - Graceful disconnect, cancellation and optional manager idle-session timeout are verified. Node SessionManager worker-replacement reconnect is implemented with bounded attempts/delay, joined old-worker retirement, token/lease invalidation, certificate recheck and empty-runtime cleanup; live transport-loss/recovery, bounded timeout exhaustion, certificate recheck and sibling survival pass on Astra 1.7.4/1.7.5 and RED OS 7.3 XRDP, while live authentication refusal remains open; owned-XRDP remote held-input release now passes under INPUT-03 ([Iteration 501](docs/ITERATION_501.md)). Connected sessions left without attachments close after `timeouts.idleSessionMs` with fresh timers after detach/replacement and live empty-runtime cleanup on all three XRDP guests. FreeRDP auto-reconnect cookies and broader server profiles remain unimplemented. [Iteration 499](docs/ITERATION_499.md), [Iteration 500](docs/ITERATION_500.md), [Iteration 501](docs/ITERATION_501.md).
 - [x] DONE for current connection slice — Password is delivered through a separate private IPC class after HELLO, with transport copies overwritten. No per-session secrets enter argv/env; unsupported hash/PIN modes are rejected.
 
 **Gate:** CLI-less worker connects to Windows and XRDP, reports state, rejects changed certificate correctly.
@@ -2063,7 +2065,7 @@ Manual local Edge viewing: `test-xrdp-viewer.mjs ... h264 --manual`.
 - [~] IN PROGRESS — Absolute coordinates and five buttons implemented; Edge captured-drag and native tracking tests pass. Real XRDP motion ACK and the named Windows left-button/application readback sequence pass; other remote button/platform and physical-device acceptance remain open. [Windows evidence](docs/history/iterations/301-350.md#iteration-303).
 - [~] IN PROGRESS — Both wheel axes and bounded fractional DOM pixel/line/page accumulation implemented; pure/Edge/control fixtures pass. Gesture context, focus/reset/resize pauses and idle gaps discard stale fractions; no new timer/queue or wire change. Actual remote wheel sensitivity and physical trackpad acceptance remain open. [Contract](docs/INPUT.md#fractional-wheel-and-trackpad-accumulation), [evidence](docs/history/iterations/001-050.md#iteration-022).
 - [x] DONE in Edge/fake fixture — Only adjacent pointer moves are coalesced; transitions flush preceding motion. Independent remote cursor display now passes XRDP/Edge; measured latency and desktop soak gates remain open.
-- [~] IN PROGRESS — Native pressed-state reset and retry, blur/disposal, transport loss and stale lease cancellation verified. Graceful close resets input; actual remote no-stuck-key gate pending.
+- [x] DONE for target owned-XRDP release boundaries — Native pressed-state reset/retry, blur/disposal, detach, graceful close and stale lease cancellation are verified; Node worker-replacement transport-loss reconnects release inherited held input after the matching desktop renders. Live exact Astra Linux 1.7.5 and RED OS 7.3 XRDP checks with Control+Shift and left/right mouse, independent X11 readback, stale lease refusal and joined cleanup pass. Legacy Astra Linux 1.7.4 XRDP 0.9.21.1 aborts on input; Windows application hard-loss, physical hardware and layout/IME/touch gates remain separate. [Iteration 501](docs/ITERATION_501.md).
 - [~] IN PROGRESS — Native state, public RDPEI projection/registration and observable handshake gate implemented. Terminal IDs remain owned through transport writes; suspended native UP records drain before readiness in the RDPEI 1.0.1+/disabled-timestamp profile. Scoped public provider/retirement now follows Connection's RDP-thread lifecycle. Pure/public-call and actual-addin/fake-DVC tests pass. Contact dispatch/reset/resize/control wiring, timestamp-remoting/v1.0 compatibility, bounded IPC, browser capture and actual remote/physical touch remain open. Same-plugin DVC reopening is unimplemented. No touch capability is advertised. [Contract](docs/INPUT.md#terminal-contact-ownership-and-drain), [state](docs/history/iterations/001-050.md#iteration-023), [transport](docs/history/iterations/001-050.md#iteration-024), [registration](docs/history/iterations/001-050.md#iteration-025), [drain](docs/history/iterations/001-050.md#iteration-026), [provider/lifetime](docs/history/iterations/001-050.md#iteration-027).
 - [~] IN PROGRESS — Opt-in worker/private Node touch dispatch, generation/readiness checks, fixed mixed FIFO and reset/resize drain are implemented. Native, codec and fake-worker tests pass; actual XRDP reports RDPEI ready with ten contacts, without sending touch. This supersedes the historical no-capability statement above. Public control/browser wiring, physical/remote acceptance and compatibility/resource audits remain open. [Evidence](docs/history/iterations/001-050.md#iteration-029), [contract](docs/IPC_FOUNDATION.md#generation-bound-touch-dispatch-iteration-29).
 - [~] IN PROGRESS — Public touch control lease, queued readiness/generation checks, metadata replay and bounded browser Pointer Events capture are implemented. Node/control and Edge emulated two-contact fixtures pass; physical and remote application acceptance remain open. [Evidence](docs/history/iterations/001-050.md#iteration-030). Private dispatch implementation: `6a34e2f`.
@@ -2611,13 +2613,295 @@ remain explicit under quota/disk-full and the final V1 qualification.
   LocalService/loopback-RDP/resource qualification pass in hosted CI.
   [Versioned public acceptance and exact identities](docs/RELEASE_0_7_0.md#public-delivery).
   [Development contract](PROTOCOL.md#host-device-inventory-grammar-in-development).
-- [ ] Host printer allowlist and RDPDR printer mapping.
-- [ ] Virtual spool printer backend and download event/API.
+- [~] IN PROGRESS — Host printer allowlist and RDPDR printer mapping.
+  `feature/host-printer-redirection` adds immutable deployment queue/driver
+  bindings and bounded alias-only selection, with default-deny config admission.
+  This policy groundwork opens no printer and enables no native capability.
+  Matching selection codecs bound 16 devices and 16 KiB, preserve owned UTF-8
+  metadata and share a cross-language vector; no IPC command is activated yet.
+  Policy `5ac5361` and codec `caa80b3` pass focused Windows/Linux controls,
+  MSVC/GCC 8.3 native cases, Windows CTest and ASan/UBSan/libFuzzer. The full
+  unchanged Windows repeat passes 1369 / 84 skips; the first run's isolated
+  Fastify deletion refusal is retained in the Windows namespace observations.
+  Native job lifecycle groundwork now reserves at most 16 owned jobs before IO,
+  charges bounded write attempts cumulatively and retains uncertain outcomes;
+  fake-backend controls cover quota refusal, partial IO, cross-printer IDs and
+  shutdown. OS backend and real printer admission remain separate gates.
+  Job core `d00ba87` passes 173 / 16 cases on MSVC, GCC 8.3 and ASan/UBSan,
+  CTest 26/26 + 43/43, 244976 lifecycle fuzz runs and the full Windows check
+  (1369 / 84 skips). The separate checked Linux CUPS adapter `0a9c806` now uses bounded,
+  one-shot local HTTP/IPP, strict scheduler/job identity and confirmed cancellation
+  with one shared shutdown budget. Its codec passes 113 assertions / 5 cases on
+  MSVC/GCC 8.3/ASan, Windows CTest 27/27 + 44/44, and 1043771 wire fuzz runs.
+  All 25 native transport/synthetic scheduler profiles pass on GCC 8.3 and ASan.
+  A separate actual CUPS 2.4.10 test passes cancellation and exact 64-KiB owned
+  file capture with normally joined cleanup, without physical printing or RDP.
+  Its reusable opt-in test also passes Ubuntu 24.04 CUPS 2.4.7 / GCC 12 ASan
+  with privately extracted scheduler tools and no installed CUPS service.
+  The complete Windows workspace check passes 1369 / 110 explicit skips,
+  zero failures/cancellations; the new hosted CI step remains unaccepted.
+  Winspool component `8667e37` implements a checked adapter and atomically
+  assigned, bounded private helper. Portable state/codec controls pass 417 / 15 cases on
+  MSVC/GCC 8.3/ASan, with 858399 wire fuzz runs. All 30 actual Windows pipe /
+  Job Object / synthetic-print-API profiles pass, including shared cleanup,
+  parent death and an unreturned-launcher callback; actual Winspool confirms
+  only a nonexistent-queue refusal, without a print job. Current runtime
+  installers do not install the helper. Full MSVC native CTest passes 28/28
+  foundation and 45/45 linked. Unreported StartDocPrinter identity now retains
+  unknown OS ownership without replay or blind cancellation. Two preceding full
+  workspace checks each fail two cases (1396 pass / 110 skips); their cleanup
+  and local-page navigation refusals remain [open](docs/FILES.md#windows-namespace-deletion).
+  Full workspace acceptance had not passed at that checkpoint; whole-feature
+  merge acceptance remains open.
+  The next inactive RDPDR printer IRP view implements bounded CREATE/WRITE/CLOSE,
+  reusable public handles, truthful partial byte counts and live-ID no-op writes.
+  It passes 260 assertions / 9 cases; the revised job core passes 179 / 16 on
+  MSVC/GCC 8.3/ASan. Wire/job fuzzing passes 80758/137142 runs, and current native
+  CTest passes 29/29 foundation plus 46/46 linked. SDK DEVICE registration and
+  shared provider activation remain open. The full workspace run before this
+  IRP codec passes all cleanup/Winspool cases but retains one MSI `.tmp` unit
+  failure (1398 pass / 110 skips); [investigation](docs/FILES.md#windows-namespace-deletion).
+  The current complete Windows `pnpm check` passes 1399 / 110 explicit skips,
+  zero failures/cancellations, with all 1519 source inputs verified unchanged.
+  Its cleanup, Winspool and MSI controls pass; prior failures are retained.
+  Evidence: `build/current-validation/printer-rdpdr-wire-evidence.json`.
+  Inactive print dispatch now serializes IO off the synchronous RDP thread,
+  bounds queued/active/undrained requests to 16 and joins native termination
+  before releasing borrowed ownership. Stop waits for the backend's shared
+  cleanup budget; the original ordering failure and corrected test are retained.
+  Dispatcher controls pass 284 / 9 on MSVC, combined controls 723 / 34 on
+  GCC 8.3 and Clang ASan/UBSan. Native CTest passes 30/30 + 47/47; the full
+  workspace run records 1398 passes / 110 skips / one Opus browser button-click
+  timeout after successful decoding. The unchanged focused test passes; the
+  full failure remains unwaived, and the earlier interrupted run has no result.
+  Evidence: `build/current-validation/printer-dispatch-evidence.json`.
+  SDK review adds mandatory printer-cache processing/lifetime to the activation
+  gates; ignoring server cache updates does not satisfy protocol acceptance.
+  No worker/provider or public capability is activated.
+  Inactive public SDK adapter groundwork now validates context/streams, bounds
+  announcements and private ticket ownership, completes only on the main owner,
+  and joins before final DEVICE.Free. Its fake-registrar/backend tests pass
+  295 / 12 on MSVC, combined native controls 1018 / 46 on GCC 8.3 and Clang
+  ASan/UBSan; CMake library builds and Windows CTest 30/30 + 48/48 pass.
+  Its current full Windows workspace check passes 1399 / 110 explicit skips,
+  zero failures/cancellations with 1525 unchanged source inputs. Earlier failed
+  and interrupted checkpoints remain recorded. Evidence:
+  `build/current-validation/printer-sdk-evidence.json`. Shared-pool integration
+  must preserve the existing 64-dispatch idle-trim bound with asynchronous IRPs.
+  It refuses
+  unimplemented cache/XPS messages and is not instantiated by the worker;
+  shared ingress/provider, cache and all real printer/resource gates remain open.
+  The next input-lease component releases queued IRPs' SDK pool references by
+  retaining only bounded private bodies and fixed response metadata. A real
+  WinPR-pool failing control (two retained streams) now passes with safe pool
+  reclamation during a 1-MiB write, exact data/header restoration and wipe.
+  SDK controls pass 351 / 14 on MSVC, combined controls 1074 / 48 on GCC 8.3
+  and Clang ASan/UBSan, native CTest 30/30 + 48/48. Its full workspace run
+  records 1398 passes / 110 skips / one MSI transient-directory-entry failure;
+  focused metadata capture shows immediate ENOENT and disappearance after 1 ms.
+  Evidence: `build/current-validation/printer-input-lease-evidence.json`.
+  At that checkpoint, shared SVC/64-dispatch traffic and other gates remained open.
+  The next internal shared provider now routes explicitly selected drive/printer
+  registrations through one guarded SVC without enabling the worker path.
+  Printer-only and mixed synthetic-peer controls pass 3417 assertions / 24 cases
+  on MSVC, GCC 8.3 and Clang ASan/UBSan; a held CREATE survives 80 further
+  requests with the original pool limits and managed-drive IO remains available.
+  Windows class/role/fallback controls and 610 capability assertions pass;
+  native CTest passes 30/30 + 48/48. The first native run's file-service
+  `not_empty` refusal is retained; the unchanged narrow and full repeats pass.
+  The complete Windows workspace check passes 1401 / 110 explicit skips,
+  zero failures/cancellations, with all 1526 inputs unchanged during that run.
+  Actual RDP/printing and the remaining activation gates below are not accepted.
+  Evidence: `build/current-validation/printer-shared-provider-evidence.json`.
+  The separate `feature/host-printer-cache` branch now implements bounded
+  Add/Update/Delete/Rename codecs, logical cached SDK announcements and a Node
+  runtime client owner across worker leases. Private setup/event/commit/fence
+  records enforce sequencing, write-buffer loans and failure-tainted reuse.
+  The ordinary worker validates setup but returns unavailable; capability
+  remains false. Focused MSVC controls pass 1114 / 9 cache cases, 838 / 19 SDK
+  cases, 4289 / 25 real-SVC/synthetic-peer cases and 157492 / 127 IPC cases;
+  22 Node/native-worker cases pass. Native CTest passes 31/31 + 49/49.
+  Compiler/sanitizer/workspace results and source hashes are recorded separately
+  in `build/current-validation/printer-cache-evidence.json`.
+  That checkpoint still lacked the private-IO adapter, trusted supervisor client
+  registry/scope derivation and complete cross-process SDK cache handoff covered
+  by the following blocks. This is not actual printer or platform acceptance.
+  The next bounded outbox/pull-transport block now has six Windows framed-pipe
+  checks with separate real-SDK child processes: exact expected names/BLOBs
+  survive restart, 16 maximum queues announce correctly, and driver/overflow/
+  crash refusals cannot grant a clean fence. Five owned-IO controls cover joins,
+  cancellation, late-record wipe and content-free errors; native outbox/cache
+  controls pass 1228 / 12. Codec fuzz has a seeded CI execution step.
+  Evidence for compiler/platform/full-check outcomes remains separate:
+  `build/current-validation/printer-cache-handoff-evidence.json`.
+  The SDK fixture now covers Linux RWS1 through the actual Node packet addon,
+  including maximum fragmented seeds, repeated descriptor retirement and a
+  cancelled pull. Protocol-error exits are distinguished from sanitizer aborts.
+  Compiler and transport evidence is retained in
+  `build/current-validation/printer-cache-rws1-evidence.json`.
+  Production session binding and trusted registry/scope remain
+  open alongside the real resource/OS/driver gates; printing stays disabled.
+  The shared provider can now load its guarded channel with a deferred printer
+  slot and attach one checked cache registration before connection. Missing
+  attachment fails before SDK device enumeration; descriptor/role checks and
+  context/thread/retirement guards prevent substitution. Direct and deferred
+  maximum-announcement controls preserve the existing cache semantics. This
+  supplies the SDK ordering primitive for verification-before-cache setup;
+  the production certificate/supervisor handshake is still open. Evidence:
+  `build/current-validation/printer-deferred-attachment-evidence.json`.
+  A private verified-peer record now reports the actual direct TLS endpoint
+  after strict PKI verification or exact session approval. Node validates
+  capability/provenance, port, prompt flags and lifecycle before exposing its
+  active immutable view; no new browser trust input/event is added. Codec,
+  fake-worker and actual loopback TLS scopes remain distinct. Evidence:
+  `build/current-validation/verified-peer-evidence.json`. The registry/scope
+  groundwork below remains separate from production cache-setup binding and
+  printer/resource gates; this observation alone does not enable printing.
+  The internal supervisor registry now binds opaque backend-only client handles
+  to a worker-derived route/account/trust/certificate scope and authenticated
+  application principal under an immutable policy. The hard cap is 16 clients
+  across registry instances in one Node supervisor module context; independent
+  JS isolates are separate budgets. Abort retains its slot until transport exit
+  joins, duplicate exit cannot release another lease, and explicit reset cannot
+  rebind a certificate. Synthetic protocol/ownership controls remain separate
+  from actual loopback TLS scope controls with cache IO not started. Evidence:
+  `build/current-validation/printer-client-registry-evidence.json`. Production
+  session/cache IO handshake and all real resource/OS/driver gates remain open.
+  The next runtime-owned IO binding now supplies the exact worker's decoder,
+  carrier and ordinary request sequence to that registry. Its bounded cache
+  inbox and one borrowed write retain capacity through cancellation, actual
+  child exit/code and successful IO retirement; uncertain joins cannot free a
+  lease. Cross-registry reentrant selection rechecks the worker claim before
+  handoff. Synthetic child-process continuity/exit controls remain separate
+  from actual loopback TLS/full-seed/native-unavailable controls. No printing
+  capability is enabled. Session-manager adoption, native deferred setup and
+  all real printer/resource/driver gates remain open. Evidence:
+  `build/current-validation/printer-bound-io-evidence.json`.
+  A held-write regression after the initial full pass exposed cache bytes
+  incorrectly consuming ordinary heartbeat admission. Separate borrow-byte
+  accounting and one extra RWS1 record now preserve the original ordinary
+  budget and pending-RPC limit; the failing control is retained in evidence.
+  Update, 2026-12-20, superseding the earlier fail-only worker status: the Linux
+  linked worker now constructs the checked CUPS
+  backend only after the verified-peer cache-setup request and binds it to the
+  worker-owned RDPDR cache registration. GCC 8.3 / FreeRDP 3.32.1 linked build
+  and the loopback TLS session test pass; the peer then fails cleanly because
+  the fixture has no RDP desktop. This does not submit a print job or accept
+  CUPS, Astra/RED OS, Winspool, job-resource or generic-driver behavior.
+  The Linux linked worker binds CUPS and the Windows linked worker binds
+  Winspool after strict peer verification and private cache setup. The private
+  capability still does not advertise physical printing. The backend is
+  attached to the worker's shared RDPDR registration, but actual connected
+  print IRPs and spool jobs remain unverified. The Windows worker and sibling
+  broker build/install pair pass the linked-session check (1/1 each); MSVC
+  native CTest passes 49/49 and full `pnpm check` passes 1339 with 268 skips
+  and zero failures.
+  The focused Windows Winspool process suite passes 30/30, including refusal
+  for a nonexistent local queue without a spool job. Actual RDP print IRPs,
+  spool jobs and product/platform acceptance remain open.
+  The version guard still reports 0.7.0 across all 10 manifests; no release
+  version is advanced before this feature's acceptance gates pass.
+  Evidence: `build/current-validation/printer-cache-cups-worker-gcc83.log`,
+  `build/current-validation/printer-cache-cups-worker-linked-session.log` and
+  `build/current-validation/printer-cache-cups-worker-windows-check.log`;
+  source/log hashes: `build/current-validation/printer-cache-cups-worker-session-evidence.json`.
+  Windows worker evidence: `build/current-validation/printer-cache-winspool-worker-evidence.json`.
+  Commit `f769709` adds an owner-thread Winspool helper snapshot: live working
+  set/process CPU, cumulative Job Object CPU after exit, explicit sampling
+  error and retained uncertain-job count. The focused process suite passes
+  30/30, CTest 49/49 and full Windows `pnpm check` 1339 / 268 skips / zero
+  failures. [Iteration 459](docs/ITERATION_459.md). Node/session-level resource
+  aggregation and policy reporting, successful actual Winspool spooling,
+  connected-server RDPDR job execution, actual Astra/RED OS printing and
+  Windows generic-driver acceptance remain open. Physical printing is not
+  advertised. The pinned
+  upstream backend's unconditional write success is not used by this adapter.
+  Follow-up `feature/host-printer-cache` work now exposes a coalesced,
+  nonblocking backend-resource sample request through the RDPDR registration;
+  the backend snapshot is read only on the dispatch owner thread and published
+  as scalar state with a monotonic sequence. MSVC linked CTest passes 49/49,
+  focused GCC 8.3 CTest passes 1/1, and full `pnpm check` passes 1339 / 268
+  skips / zero failures. This remains native ownership plumbing: Node/session
+  resource aggregation, policy reporting, real printer jobs/spooling and
+  Astra/RED OS printer acceptance are still open. Product manifests remain
+  0.7.0. [Iteration 460](docs/ITERATION_460.md).
+  The next block adds RWI1 kinds 62/63 for a fixed scalar snapshot, a bounded
+  worker request queue and owner-thread response, then validates/aggregates
+  helper RSS/CPU and job ownership in Node session diagnostics. The public
+  event excludes helper PID and native error. Fresh Windows full linked build
+  compiles `connection.cpp` against pinned FreeRDP 3.32.1; linked CTest passes
+  49/49, foundation CTest 31/31 and full `pnpm check` 1342 / 268 skips / zero
+  failures. Fixture paths now resolve from the CTest source working directory,
+  which also permits native tests under a Unicode workspace path. The current
+  GCC 8.3.0 linked FreeRDP worker/addon build passes CTest 50/50. No connected
+  RDP print job or OS spool job is accepted; actual Astra/RED OS printing and
+  Windows generic-driver acceptance remain open. Manifests stay at 0.7.0.
+  [Iteration 461](docs/ITERATION_461.md).
+  [Policy and backend constraints](DEVICE_REDIRECTION.md#mode-a-bridge-host-printer),
+  [policy controls](tests/unit/host-printers.test.mjs),
+  [selection wire controls](tests/unit/host-printer-wire.test.mjs).
+- [~] Virtual spool printer backend and download event/API.
+  [Iteration 462](docs/ITERATION_462.md) adds opt-in private staging, a
+  dedicated prepare command, control notification, authenticated listing and
+  streaming download on `feature/browser-spool-printer`. The printer resource
+  reply queue correction is in `6f7ec3e`. Full Windows `pnpm test` records
+  1348 passes / one transient Edge navigation timeout / 269 skips, with the
+  unchanged focused repeat passing 2/2; native foundation CTest passes 32/32
+  and linked CTest 50/50. Live generic-driver and recovery
+  gates remain open in [PRINT-07 through PRINT-09](docs/V1_ACCEPTANCE_MATRIX.md#printer-redirection-and-spool-api).
 - [ ] Smartcard reader enumeration and redirection.
 - [ ] Smartcard PIN prompt path and redaction.
-- [ ] Serial allowlist + RDPDR mapping.
-- [ ] Pseudo-TTY loopback integration test.
-- [ ] Parallel mapping capability and smoke path.
+- [~] Serial allowlist + RDPDR mapping.
+  [Iteration 463](docs/ITERATION_463.md) adds the trusted `hostSerial`
+  alias policy, alias-only session selection, private CONFIGURE schema 16
+  descriptors and the validated-but-unset `hostPorts` HELLO bit. The
+  pinned SDK ships no serial client channel. [Iteration 464](docs/ITERATION_464.md)
+  fixes single-class requests and adds an isolated DEVICE adapter, bounded
+  IRP handling and a Linux descriptor backend. [Iteration 465](docs/ITERATION_465.md)
+  wires pre-bound devices into the guarded FreeRDP provider.
+  [Iteration 466](docs/ITERATION_466.md) adds Linux trusted-path admission
+  with no-symlink component walk, terminal check, permissions and exclusive
+  lock. [Iteration 467](docs/ITERATION_467.md) validates port selections
+  before open, admits Linux serial devices during worker CONFIGURE and routes
+  them through the guarded provider. The linked Linux worker advertises
+  `hostPorts`.
+  [Iteration 468](docs/ITERATION_468.md) fixes terminal lock ownership and
+  mixed printer/serial binding, checks CLI and HELLO agreement and tests
+  reuse after strict TLS rejection with the first worker still running.
+  [Iteration 469](docs/ITERATION_469.md) adds Windows COM admission and
+  overlapped IO (`98bc822`), Linux and Windows line control (`d4c2a22`)
+  and a dedicated Windows loopback probe (`800b7e1`).
+  [Iteration 470](docs/ITERATION_470.md) adds Linux ppdev admission and
+  worker `hostParallel` for `/dev/parportN` with simulated ppdev checks.
+  [Iteration 471](docs/ITERATION_471.md) adds fixed Error code 12 for refused
+  host-port CONFIGURE and Node mapping to `RDP_SETTING_NOT_IMPLEMENTED`.
+  [Iteration 472](docs/ITERATION_472.md) bounds Windows COM synchronous driver
+  calls with a two-second fail-stop watchdog. [Iteration 473](docs/ITERATION_473.md)
+  bounds Linux tty admission and termios/close calls the same way.
+  [Iteration 474](docs/ITERATION_474.md) records an emulated Windows 10 VM
+  com0com `COM10`/`COM11` loopback and COM test run.
+  [Iteration 475](docs/ITERATION_475.md) records Astra Linux 1.7.4 and RED OS
+  7.3 VM runs of the GCC 8.3 linked binaries (55/55 executed foundation cases
+  per VM, `compiler-policy-tests` skipped), linked worker capabilities and
+  Node 24 host-port PTY integration 3/3 per VM; exact 1.7.5/GCC 11 native
+  builds, live RDP, physical hardware, Windows parallel, external driver
+  latency and audit remain open.
+- [~] Pseudo-TTY loopback integration test.
+  `host-port-pty-tests` passes with the IRP handler, a real Linux PTY and
+  serial admission controls. Linked RDPDR now exercises both directions,
+  baud rate and hangup with a simulated server and a Linux PTY. Iteration 467
+  adds a linked Linux worker CONFIGURE admission test over a fresh PTY.
+  Worker-to-RDP loopback and platform qualification remain open under
+  [DEVICE-02](docs/V1_ACCEPTANCE_MATRIX.md#smartcard-serial-parallel-and-usb).
+- [~] Parallel mapping capability and smoke path.
+  The same [Iteration 463](docs/ITERATION_463.md) policy/wire groundwork
+  covers parallel aliases and schema-16 descriptors. Iteration 464 exercises
+  the isolated adapter and fake IO. Iteration 465 adds linked channel routing
+  for LPT with an echo backend. Iteration 467 defines the `hostParallel`
+  capability bit. Iteration 470 adds Linux ppdev admission/transfers and
+  linked worker `hostParallel`; Iteration 471 reports refused parallel/port
+  CONFIGURE with fixed Error code 12. Windows backend and live RDP smoke
+  remain open.
 - [ ] USB inventory + explicit selection.
 - [ ] URBDRC redirect/unplug/replug behavior.
 - [ ] Audit events for sensitive devices.
@@ -2698,13 +2982,19 @@ remain explicit under quota/disk-full and the final V1 qualification.
   [Contract](docs/RDP_PERFORMANCE_SETTINGS.md), [evidence](docs/history/iterations/301-350.md#iteration-321).
 
 - [ ] RDP Gateway with same/separate credentials.
-- [ ] Proxy support.
+- [~] IN PROGRESS - Explicit HTTP CONNECT and SOCKS5 proxy routes with
+  optional authentication, IPv6 endpoints/targets and strict RDP certificate
+  checks pass linked Windows tests, GCC 8.3 Linux builds, live XRDP frames on
+  Astra Linux 1.7.4 and RED OS 7.3, and live headless Edge JPEG/H.264 browser
+  rendering through both authenticated routes on both VMs. Independently
+  deployed proxy profiles and exact platform releases remain open under
+  CON-03.
 - [~] IPv4/IPv6 preference/force options — Typed API/private/native mapping,
   Windows loopback IPv4/IPv6 transport and named actual IPv4 Windows RDP cases
   pass the backend slice above; manual controls pass their named gate.
   The named localhost dual-family case passes; linked Linux, broader DNS
   preference/fallback history and actual IPv6 RDP/server profiles remain open.
-- [ ] Timeouts/reconnect policy and auto-reconnect cookie where supported.
+- [~] IN PROGRESS - Timeout settings, Node worker-replacement reconnect policy (bounded attempts/delay, certificate recheck, lease invalidation, joined cleanup), manager idle-session close and per-session FreeRDP diagnostic logging with native redaction are implemented with live XRDP checks on Astra Linux 1.7.4/1.7.5 and RED OS 7.3; FreeRDP auto-reconnect cookie handling, live authentication-refusal evidence and wider server profiles remain open. Owned-XRDP held-input release passes on exact Astra 1.7.5 and RED OS 7.3. [Iteration 499](docs/ITERATION_499.md), [Iteration 500](docs/ITERATION_500.md), [Iteration 501](docs/ITERATION_501.md), [Iteration 502](docs/ITERATION_502.md).
 - [~] IN PROGRESS — Opt-in single-primary DisplayControl at 100% scale satisfies ADR-011 and works through native/private IPC, public control leases and actual XRDP browser H.264/JPEG resize/restoration. The named private native Windows RDP resize and public Edge H.264/JPEG browser resize/restoration also pass; broader Windows-server settings, DVC resource audit and soak acceptance remain open. [XRDP evidence](docs/history/iterations/001-050.md#iteration-019), [Windows private-worker evidence](docs/history/iterations/301-350.md#iteration-350), [Windows H.264 browser evidence](docs/history/iterations/351-400.md#iteration-352), [Windows JPEG browser evidence](docs/history/iterations/351-400.md#iteration-353).
 - OUT OF CURRENT SCOPE — Multimonitor policy: explicitly excluded by the user, ADR-011; not an unimplemented release requirement.
 - [~] IN PROGRESS — Selected quality profiles and six explicit appearance
@@ -2720,11 +3010,44 @@ remain explicit under quota/disk-full and the final V1 qualification.
 - [ ] RemoteApp/RAIL capability and launch parameters.
 - [ ] Custom VC/DVC admin allowlists.
 - [ ] Restricted admin/pass-the-hash privileged policy path.
-- [ ] Per-session FreeRDP log level/filter with secret redaction.
+- [x] DONE for capability-gated local/native and live-server evidence - Per-session FreeRDP log level/filter with secret redaction: validated config and protocol schema 20 mapping, native WLog callback appender with bounded native redaction, fake/linked worker forwarding and live Astra Linux 1.7.5 / RED OS 7.3 XRDP checks. Redaction is bounded best-effort (exact credentials plus key patterns), not a general free-text secret classifier; broader server profiles stay under CON-06. [Contract](docs/CONNECTION_CORE.md#freerdp-diagnostic-logging), [evidence](docs/ITERATION_502.md).
 
 **Gate:** config schema → FreeRDP settings mapping has unit coverage and at least one integration test per major category.
 
 ## Stage 10 — hardening, packaging and performance acceptance
+
+Open v1.0.0 implementation and deferred lab/device verification cases are
+tracked in [V1_ACCEPTANCE_MATRIX.md](docs/V1_ACCEPTANCE_MATRIX.md). Local code,
+unit and linked-worker work may proceed without a VM or physical printer; live
+and device cases remain open until actually run.
+
+- [~] IN PROGRESS - Scoped v0.8.0 release preparation. Candidate scope,
+  excluded printer/host-port features and required gates are tracked in
+  [RELEASE_0_8_0.md](docs/RELEASE_0_8_0.md). Explicit standalone upgrade
+  predecessor v0.7.0 and failing-before/passing-after release-version controls
+  pass; all ten manifests, CMake and both standalone locks are aligned at 0.8.0
+  with no tag/publication. Locks bind exact locally built 0.8.0 npm/runtime
+  archives from clean source `e3dc8df` (not public). Scope freeze and
+  CON-03/CON-05 limitation decisions are recorded in
+  [Iteration 505](docs/ITERATION_505.md); local archive/lock verification,
+  Windows linked/foundation CTest, GCC 8.3 CTest and one full `pnpm check` pass
+  are recorded in [Iteration 506](docs/ITERATION_506.md); [Iteration 507](docs/ITERATION_507.md)
+  closes the Windows full check (1397/293/0/0), eight exact-archive consumers,
+  Windows SBOM/known-secret audit and local Windows standalone MSI/ZIP plus
+  portable/payload checks. [Iteration 508](docs/ITERATION_508.md) builds the
+  Linux 0.8.0 DEB/RPM/portable/source candidates, passes their package tests,
+  and passes actual installed 0.7.0-to-0.8.0 upgrades on exact Astra Linux 1.7.5
+  and RED OS 7.3 from the immutable public v0.7.0 seed. [Iteration 509](docs/ITERATION_509.md)
+  closes the full Linux `pnpm check` (1402/312/0/0), MSI policy extraction
+  2/2, Linux SBOM/runtime-image SBOM and known-secret audits, and exact RED OS
+  7.3 native GCC 11.4.1 linked CTest 57/57, with test-only cross-platform
+  fixes in `c06a589`. Fresh hosted Windows Server 2025/Ubuntu 24.04 standalone
+  acceptance, wider V1 profiles and publication remain open.
+  Candidate `release/0.8.0` was created from baseline `9d6a003`; inherited
+  shared-history Stage 8 paths are documented as experimental/private and
+  outside accepted 0.8.0 claims.
+  [Iteration 503](docs/ITERATION_503.md), [Iteration 504](docs/ITERATION_504.md),
+  [Iteration 505](docs/ITERATION_505.md).
 
 - [x] DONE for capability-gated local Windows resource batching — New Debug
   HELLO/CLI support selects a bounded shared Node owner; legacy workers retain

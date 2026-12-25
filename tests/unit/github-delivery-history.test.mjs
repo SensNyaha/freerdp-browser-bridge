@@ -46,6 +46,9 @@ test('continued delivery keeps public ancestry and old tags while staging the ex
     git(origin, ['tag', '-a', 'v0.2.4', '-m', 'immutable old release']);
     const original = git(origin, ['rev-parse', 'HEAD']);
     const oldTag = git(origin, ['rev-parse', 'v0.2.4']);
+    // Keep real Git discovery/fetch without the local shell upload-pack transport.
+    const publicBundle = join(scratch, 'public-accepted.bundle');
+    git(origin, ['bundle', 'create', publicBundle, '--all']);
     await writeFile(join(destination, 'README.md'), 'new accepted source');
     await writeFile(join(destination, 'new.md'), 'added source');
     const run = (args) => {
@@ -54,7 +57,7 @@ test('continued delivery keeps public ancestry and old tags while staging the ex
           args[3],
           'https://github.com/SensNyaha/freerdp-browser-bridge.git',
         );
-        args = [...args.slice(0, 3), origin];
+        args = [...args.slice(0, 3), publicBundle];
       }
       return git(destination, args);
     };
@@ -87,6 +90,8 @@ test('continued delivery keeps public ancestry and old tags while staging the ex
       '-m',
       'existing release cannot be overwritten',
     ]);
+    const blockedBundle = join(scratch, 'public-blocked.bundle');
+    git(origin, ['bundle', 'create', blockedBundle, '--all']);
     const blocked = join(scratch, 'blocked');
     await mkdir(blocked);
     await writeFile(join(blocked, 'source.md'), 'unchanged on refusal');
@@ -100,7 +105,9 @@ test('continued delivery keeps public ancestry and old tags while staging the ex
             run: (args) =>
               git(
                 blocked,
-                args[0] === 'remote' ? [...args.slice(0, 3), origin] : args,
+                args[0] === 'remote'
+                  ? [...args.slice(0, 3), blockedBundle]
+                  : args,
               ),
           },
         ),
@@ -113,7 +120,14 @@ test('continued delivery keeps public ancestry and old tags while staging the ex
   } finally {
     assert.equal(dirname(scratch), resolve(tmpdir()));
     assert.match(basename(scratch), /^bridge-delivery-history-[A-Za-z0-9]+$/);
-    await rm(scratch, { recursive: true, force: true });
+    // The owned Windows directory may remain briefly locked after Git joins.
+    // Retry known transient errors within a finite budget; never ignore failure.
+    await rm(scratch, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
   }
 });
 test('continued delivery refuses other owners/repositories and unsupported versions before touching Git', () => {

@@ -1,3 +1,4 @@
+import { closeOwnedBrowser } from '../fixtures/browser-close.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -302,7 +303,7 @@ test(
       await server.close();
       assert.deepEqual(await readdir(runtimeRoot), []);
     } finally {
-      await browser?.close();
+      await closeOwnedBrowser(browser);
       await server?.close();
       await endpoint.close();
       await rm(runtimeRoot, { recursive: true, force: true });

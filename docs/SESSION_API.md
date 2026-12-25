@@ -145,7 +145,84 @@ separate from connected RDP/resource/soak acceptance. [Evidence](history/iterati
 
 Control currently emits state/error events and supports session.detach.
 Native-backend control attachments now support certificate.prompt and certificate.response;
-reattachment receives the pending prompt. Interactive auth responses remain unimplemented.
+reattachment receives the pending prompt. certificate.response accepts optional
+`remember: true` (only with `accept: true`) when `SessionManager` has a trusted
+`certificateTrust` store and the worker advertises `certificateValidity`.
+Persistence is keyed by canonical target host/port and expected certificate
+name; stored matches auto-accept on reconnect, changed fingerprints fail with
+`RDP_CERTIFICATE_CHANGED`, wrong-name or expired certificates are rejected
+without a prompt, and invalid persistence fails with
+`CERTIFICATE_TRUST_REFUSED`/`CERTIFICATE_TRUST_FAILED`. Use
+`trustedFingerprint(target)` and `forgetTrustedFingerprint(target)` on the
+manager; forgotten trust restores the ordinary prompt path. Interactive auth
+responses remain unimplemented.
+
+## Worker reconnect policy
+
+`SessionCreate.reconnect` accepts `enabled` plus optional `maxAttempts`
+(0..10, default 3) and `delayMs` (0..60000, default 1000). The manager consumes
+this setting before worker startup; it is never forwarded as an unknown FreeRDP
+field. When enabled, retryable transport, connect, server-disconnect/timeout or
+worker/start failures transition through `reconnecting` and `connecting`
+while a fresh worker replaces the failed one. Retryable codes are limited to the
+documented transport/worker set; authentication, certificate, configuration and
+other terminal failures fail immediately without retry. Attempts are cumulative
+for the session, each replacement is delayed by `delayMs`, and each worker
+start/connect retains the configured startup and connection deadlines. Exhausting
+the attempts or a non-retryable failure produces the normal fixed failed snapshot
+and cleanup.
+
+Before retirement the manager invalidates all attach tokens and current
+attachments, clears pending certificate/cursor/display/touch state and stops old
+queued or in-flight input from reaching a replacement worker. The old worker is
+joined by bounded graceful close, falling back to bounded termination; only then
+is the fresh worker created. A replacement must re-run certificate policy and
+trusted-host lookup before connecting, receives the same sanitized configuration
+and frozen worker limits, and uses newly minted attach tokens. Old tokens and old
+leases are refused, and clients reattach after observing the new state.
+
+Passwords and proxy credentials needed for replacement are held only as bounded
+in-memory byte buffers in the manager, restored per private worker start and
+zero-filled when reconnect or session cleanup runs; no credential enters logs,
+metrics, persistence, argv or environment. The manager refuses reconnect for
+stateful or unsupported features at session creation with
+`RDP_SETTING_NOT_IMPLEMENTED`: Gateway, managed files/drives (including spool),
+printers, serial/parallel ports, clipboard, audio output/microphone, RemoteApp,
+smartcards/USB/camera/WebAuthn and channel selections. Plain desktop, cursor,
+media capture, certificate/TLS settings and proxy routes can reconnect. The
+native worker still persists nothing and a fresh worker receives no old lease.
+
+Live checks on Astra Linux 1.7.4/1.7.5 and RED OS 7.3 XRDP cover controlled
+transport loss/restore, failed retry connects, bounded timeout exhaustion,
+certificate-store recheck, new worker PIDs, old-token/lease refusal, fresh JPEG
+and sibling-session survival with empty-runtime cleanup. Post-render explicit
+reset release of inherited modifiers/buttons now passes on exact Astra Linux
+1.7.5 and RED OS 7.3 XRDP ([Iteration 501](ITERATION_501.md)); legacy Astra
+Linux 1.7.4 XRDP 0.9.21.1 aborts on input and is not counted. Live
+authentication refusal remains open: XRDP keeps its login dialog instead of returning an RDP
+authentication failure, and the new Windows lab endpoint was not configured for
+RDP. Manager/linked tests cover fixed non-retryable authentication refusal.
+
+## Idle session timeout
+
+`timeouts.idleSessionMs` accepts an integer 1000..86400000 or `null`
+(disabled), defaulting to disabled. The manager consumes and strips this field
+before worker startup; direct worker connection calls still reject it as
+unsupported rather than silently ignoring a recognized field. While a session is
+`connected` with zero active `control` and `media` attachments, the manager
+runs one unref'd timer for this interval. Expiry transitions
+`closing -> closed` and uses the ordinary joined worker close/force-termination
+cleanup without emitting `session.error`.
+
+Attaching either channel cancels the timer. Releasing the last attachment while
+connected starts a fresh full interval; releasing one of two channels starts
+none. Connecting, awaiting-user, reconnecting, failed and closed states do not
+run the timer. A replacement worker reconnects and then starts a fresh interval
+if no lease is attached. Explicit close, failure and shutdown cancel pending
+timers, so they cannot close a retained snapshot or a second worker. Idle
+closure is host-side attachment inactivity, not a measurement of remote keyboard
+activity and not a server-side RDP idle policy.
+
 Opt-in native media attachments support bounded H.264/JPEG negotiation, RWB1 records,
 render credit and decoder-reset recovery described in MEDIA_H264.md and MEDIA_JPEG.md.
 Cursor shapes use an optional independent media stream, with position/visibility
@@ -159,6 +236,28 @@ and [Display Control limits](DISPLAY_CONTROL.md).
 Experimental basic input is described in [INPUT.md](INPUT.md). Audio and full
 usable-desktop capability remain unimplemented; fake backends do not imply
 actual RDP/media support. Cursor records do not contribute to video credit metrics.
+
+## Per-session FreeRDP diagnostic logging
+
+Optional `diagnostics.freeRdpLogLevel` (`OFF`..`TRACE`) and
+`diagnostics.freeRdpLogFilters` (at most 16 canonical `logger.path:LEVEL`
+strings) select bounded worker FreeRDP diagnostics. Default is `OFF`; an
+explicit `OFF` or nonempty filter still requires a worker advertising
+`freeRdpLogging`. Older workers refuse with `RDP_SETTING_NOT_IMPLEMENTED`
+before CONFIGURE/SECRET; empty diagnostics are omitted without requiring it.
+
+`WorkerOptions.onFreeRdpLog(entry)` is an optional per-worker host sink receiving
+frozen `{ level, text }` records parsed from the capped private stderr channel.
+`SessionManagerOptions.onFreeRdpLog(entry)` is an optional manager-level host
+sink receiving frozen `{ sessionId, level, text }` records for the active worker
+epoch; reconnect replacement logs keep the session ID and stale old-worker logs
+are ignored. Sink exceptions never alter session or worker state. Native
+redaction removes exact configured passwords/proxy credentials and truncates
+known secret-bearing keys before emission; it is bounded best-effort, not a
+complete secret classifier. Raw worker stderr is discarded. These records are
+never persisted by the bridge and never enter public snapshots, session events,
+metrics or browser attachments. Live remote-server coverage is recorded in the
+iteration evidence; broader server profiles remain open under CON-06.
 
 ## Backend and diagnostics
 

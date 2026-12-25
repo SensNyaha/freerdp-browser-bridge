@@ -63,6 +63,7 @@ POST   /v1/sessions/:id/files            # streaming upload into sandbox
 GET    /v1/sessions/:id/files/:fileId    # streaming download
 POST   /v1/sessions/:id/files/directories
 DELETE /v1/sessions/:id/files/:fileId
+GET    /v1/sessions/:id/print-jobs
 GET    /v1/sessions/:id/print-jobs/:jobId
 ```
 
@@ -612,6 +613,153 @@ bytes, at most 31 slash-separated components containing only alphanumerics,
 underscore and hyphen; reserved device names are refused. Neither field is a
 host path, addin argument or authorization token.
 
+CONFIGURE **schema 16** carries the schema-15 drive section with a relaxed
+drive count **0..32** (a ports-only session needs no drive). A big-endian
+u16 serial count **0..16** precedes the serial descriptors. The u16 parallel
+count **0..16** follows the last serial descriptor and precedes the parallel
+descriptors. Both counts are mandatory. Either class may be empty and at
+least one port must be present. Each serial descriptor contains u16
+length + alias name (1..64 bytes, `A-Z a-z 0-9 _ -` and spaces), u16
+length + trusted host path (1..1024 UTF-8 bytes, never request-supplied),
+u16 length + driver name (empty or exactly `Serial`, `SerCx` or `SerCx2`),
+u8 permissive **0/1** and u8 reserved **0**. Each parallel descriptor
+contains the alias name, trusted host path and a u16 reserved **0**.
+Leading or trailing spaces and case-insensitive alias duplicates within each
+class are refused. The existing 16384-byte total CONFIGURE limit still applies. The host
+path travels only through this private CONFIGURE after Node resolved a
+deployment alias; session JSON cannot supply or enlarge it.
+
+Private HELLO extension bits **131072** (`hostPorts`) and **262144**
+(`hostParallel`) require bits 2048, 1024 and 8192; `hostParallel` also
+requires `hostPorts`. A serial selection requires `hostPorts`; a parallel
+selection requires both flags. Linked Linux and Windows workers with managed
+channels advertise `hostPorts` for local serial admission. Linked Linux
+workers also advertise `hostParallel` for canonical `/dev/parport0` through
+`/dev/parport15` ppdev admission; Windows workers refuse parallel selections.
+See [Iteration 467](docs/ITERATION_467.md), [Iteration 469](docs/ITERATION_469.md)
+and [Iteration 470](docs/ITERATION_470.md). Node refuses any serial/parallel
+selection with `RDP_SETTING_NOT_IMPLEMENTED` before CONFIGURE/SECRET when the
+required flags are absent. Workers without a compiled backend still refuse
+direct schema-16 CONFIGURE before acknowledgement. Linked workers refuse
+invalid aliases, unsupported driver options, duplicate devices, drive
+collisions and failed device admissions before acknowledgement. They narrow
+the schema to 1–7 ASCII bytes for a port alias, an empty serial driver and
+permissive mode off. Linux serial requires an absolute trusted terminal path
+without symlinks; Linux parallel requires the canonical ppdev name
+`/dev/parport0`..`/dev/parport15` and performs its own node identity check and
+exclusive claim. Windows serial requires uppercase `COM1` through `COM4096`
+without leading zeros. The equivalent local spelling, for example
+`\\.\COM107`, identifies the same device for duplicate checks. Only the
+deployment can set these paths. Both HELLO and the worker `--capabilities`
+report expose the same port flags. If a linked worker refuses the port
+selection during CONFIGURE, it sends `Error` code **12** for the CONFIGURE
+request id before exiting with status 2; Node maps it to
+`RDP_SETTING_NOT_IMPLEMENTED`. That packet carries no host path, alias, driver
+or peer text. Other CONFIGURE failures retain their existing behavior.
+The bridge owns the guarded DEVICE service because
+the pinned FreeRDP 3.32.1 SDK compiles no serial/parallel client channel.
+
+CONFIGURE **schema 17** carries schema 16 with zero serial and parallel
+descriptors allowed. It appends u8 proxy type (**1** HTTP CONNECT, **2**
+SOCKS5), u8 reserved **0**, big-endian u16 proxy port **1..65535**, and a
+u16 length followed by the proxy hostname. The proxy and RDP target accept
+ASCII DNS labels, dotted IPv4 addresses or unbracketed IPv6 literals without
+scope IDs. DNS names are limited to 253 bytes and have no final dot. There
+are no proxy credential fields in CONFIGURE. The 16384-byte limit still applies.
+Private HELLO bit **2097152** (`rdpProxy`) requires `connectCore`. The SDK
+sends schema 17 only when the worker advertises the capability. The worker
+uses the explicit proxy independently of environment proxy settings and does
+not retry directly if the proxy refuses or times out. RDP certificate
+validation uses the configured target identity. Printer cache and spool
+setup require a direct route.
+Private HELLO bit **4194304** (`rdpProxyIpv6`) requires `rdpProxy`. The SDK
+requires this bit when either address is IPv6. The worker adds IPv6 brackets
+in HTTP CONNECT authorities and uses address type 4 in SOCKS5.
+
+CONFIGURE **schema 18** uses the schema-17 layout with proxy route byte 1
+set to **1** to select authentication. Private HELLO bit **8388608**
+(`rdpProxyAuth`) requires `rdpProxy`. When this schema is selected, the
+subsequent SECRET payload is big-endian u16 RDP password byte count, u8
+proxy username byte count, u8 proxy password byte count, then the three
+UTF-8 byte strings in that order. The RDP password is **0..4096** bytes.
+Each proxy field must be **1..255** bytes, with no NUL. An HTTP Basic
+username cannot contain a colon. Exact payload length is mandatory. The
+maximum SECRET envelope is **4610** bytes, and previous CONFIGURE schemas
+retain the legacy raw RDP password and its 4096-byte bound.
+
+CONFIGURE **schema 19** uses the schema-17/18 layout with proxy route byte 1
+selecting authentication (**0** or **1**). With no proxy, route byte 0 is
+**0** and auth, port and hostname are all zero/empty. After the proxy block
+it appends u8 OpenSSL TLS security level **0..5** and a u16 length plus the
+optional ASCII certificate server name. The server name is empty or an ASCII
+DNS name, dotted IPv4 address or unbracketed IPv6 literal up to 253 bytes.
+Private HELLO bits **16777216** (`rdpTlsSecurityLevel`) and **33554432**
+(`rdpServerName`) require `connectCore`. The worker maps the level to
+`FreeRDP_TlsSecLevel` and maps a nonempty server name to
+`FreeRDP_UserSpecifiedServerName` for SNI and certificate verification while
+the TCP route still targets the configured host and port. Redirected or
+unexpected certificate hostnames remain refused. The default security level
+is **2** (112-bit); selecting a higher level can make the TLS handshake fail
+before any certificate prompt. Private HELLO bit **67108864**
+(`certificateValidity`) requires `connectCore` and tells Node that the worker
+rejects expired/not-yet-valid certificates before emitting certificate.prompt;
+the trusted-host persistent store requires this capability for remember.
+
+CONFIGURE **schema 20** uses the schema-19 layout and appends diagnostic logging
+configuration: u8 FreeRDP log level (**0** TRACE, **1** DEBUG, **2** INFO,
+**3** WARN, **4** ERROR, **5** FATAL, **6** OFF), u16 filter count **0..16**,
+then each u16 byte length plus ASCII `logger.path:LEVEL`. Each filter is
+**3..256** bytes, uses dot-separated `A-Z a-z 0-9 _ - *` components and one
+uppercase level from `OFF, FATAL, ERROR, WARN, INFO, DEBUG, TRACE`; empty,
+duplicate-separator, comma, whitespace, control and trailing bytes are refused.
+The existing **16384-byte** CONFIGURE limit and all schema-1..19 encodings are
+unchanged. Private HELLO bit **134217728** (`freeRdpLogging`) requires
+`connectCore`; linked workers advertise it in HELLO and `--capabilities`.
+Node sends schema 20 only for effective `diagnostics` settings (an explicit
+`freeRdpLogLevel` or nonempty `freeRdpLogFilters`); absent/empty diagnostics
+keep the legacy schema and workers without the capability refuse before
+CONFIGURE/SECRET with `RDP_SETTING_NOT_IMPLEMENTED`. The worker maps the level
+to the WinPR WLog root level and filters to `WLog_AddStringLogFilters`; default
+logging is **OFF**. Emitted worker stderr records use the fixed
+`BRIDGE_LOG:<LEVEL>:<text>` prefix and never carry structured data/raw FreeRDP
+frames. Text is redacted and bounded by the worker before emission; Node's
+optional host-only callbacks accept only bounded printable-ASCII records and
+never forward raw stderr, nor expose logs through public session snapshots,
+events, metrics or browser attachments. See [CONNECTION_CORE](docs/CONNECTION_CORE.md)
+and [SESSION_API](docs/SESSION_API.md).
+
+HTTP CONNECT sends Basic authorization. SOCKS5 offers only username/password
+authentication when a pair is supplied. These mechanisms send credentials
+over the proxy TCP leg without encryption by the bridge, so use a trusted
+network or an independently protected proxy leg. The RDP TLS endpoint and
+the worker's credential IPC are unchanged by the proxy authentication mode.
+
+Private HELLO bit **524288** (`hostPortActivity`) requires `hostPorts`.
+An SDK that wants an activity summary sends **66** in place of CONNECT
+after configuring at least one port. Kind 66 has an empty body and a
+nonzero correlation ID. The reply is the existing CONNECT_ACK.
+Workers send no summary for ordinary CONNECT.
+
+On retirement of the guarded devices, the worker may send one **67**
+before terminal STATE. The correlation ID is zero and the body is exactly
+32 bytes. For serial and then parallel, the body contains four big-endian
+u32 counters in this order. Successful logical opens, opens with observed
+use, retirements on uncertain I/O, and closed opens. Closed equals opened
+in the final summary. Use and I/O retirements cannot exceed opens.
+Each counter for an unselected class must be zero. Node rejects malformed,
+unsolicited, duplicate or post-terminal records. A forced termination
+or missing retirement confirmation can leave the summary absent.
+
+Private HELLO bit **1048576** (`hostPortActivityV2`) requires
+`hostPortActivity`. With this bit the SDK prefers empty kind **68** over
+66. The worker replies with CONNECT_ACK and uses kind **69** for the
+optional terminal summary. Its 40-byte body contains five big-endian
+u32 counters for each class. The first four retain the original order
+and the fifth counts IO that the OS confirmed as cancelled after a worker
+request. This count cannot exceed the IO-retirement count. A driver
+disconnect without confirmed cancellation counts only as an IO retirement.
+The SDK requires the summary version requested at CONNECT.
+
 Only CONFIGURE's envelope limit increases to **16384 bytes**, checked before
 body allocation. Schemas 1..14 retain their **2048-byte** decoder bound and
 unchanged encoding when drives are omitted. Native file-service initialization
@@ -629,7 +777,7 @@ HTTP file endpoints or file clipboard. Older workers remain unsupported.
 | Offset | Width | Field |
 | --- | --- | --- |
 | 0 | 2 | Schema: 1 |
-| 2 | 2 | Operation: 1..12 |
+| 2 | 2 | Operation: 1..13 |
 | 4 | 2 | Status; commands require 0 |
 | 6 | 2 | Flags; initialize permits XRDP legacy-delete bit 1, commit permits replace-file bit 1 |
 | 8 | 8 | Private native entry ID / initialization total-byte limit |
@@ -640,7 +788,7 @@ HTTP file endpoints or file clipboard. Older workers remain unsupported.
 
 All integers are unsigned big-endian. Operations are initialize, begin-upload,
 write, commit, abort, open-download, read, close-download, list, mkdir, remove,
-retire, numbered in that order. Status codes 0..12 are ok, invalid, missing,
+retire and open-spool, numbered in that order. Status codes 0..12 are ok, invalid, missing,
 exists, denied, busy, limit, disk-full, unavailable, retired, retained, io,
 not-empty. Invalid encodings terminate IPC; ordinary admitted filesystem
 refusals return a typed result. Results carry zero flags; refused results have
@@ -706,6 +854,15 @@ private microphone reset through the versioned HELLO suffix. Source epoch/reset
 and one-flight Node sender remain independent of output audio; public capture
 permission and lease remain pending. [Owner contract](docs/MICROPHONE_RESET.md).
 
+
+`certificate.response` accepts an optional boolean `remember`. It is honored
+only with `accept: true`, a configured trusted-host certificate store and a
+worker advertising HELLO bit 26 `certificateValidity`. Invalid requests fail
+with `CERTIFICATE_TRUST_REFUSED`; store failures use fixed
+`CERTIFICATE_TRUST_FAILED`. A stored fingerprint mismatch fails the session
+with `RDP_CERTIFICATE_CHANGED`; wrong-name and expired certificates fail with
+`RDP_CERTIFICATE_REJECTED`. No path, trust key or fingerprint is added to
+server error text.
 
 Public error structure:
 
@@ -795,3 +952,535 @@ The grammar has no fields for card contents, PINs, ATRs, private keys, device
 serial numbers or printer credentials/URIs. Actual backends must request only
 the permitted metadata. Trusted-host discovery is not authorization to expose
 devices to an API caller or to redirect them.
+
+## Host-printer selection grammar in development
+
+The host-printer feature branch defines a schema-1 metadata body for an already
+resolved deployment selection. No RWI1 kind or HELLO capability is activated by
+this codec; public 0.7.0 still does not accept printer setup. Worker lifecycle,
+backend admission and actual printing remain separate gates.
+
+All integers are big-endian. The body has a 24-byte header:
+
+| Offset | Field | Bound |
+| --- | --- | --- |
+| 0 | schema `u16` | exactly 1 |
+| 2 | printer count `u16` | 1..16 |
+| 4 | maximum active jobs `u16` | 1..16 |
+| 6 | reserved `u16` | zero |
+| 8 | maximum job bytes `u64` | 1..1073741824 |
+| 16 | maximum session bytes `u64` | 1..4294967296, at least maximum job bytes |
+
+Each descriptor starts with eight bytes: alias byte length `u16`, queue byte
+length `u16`, driver byte length `u16`, flags `u16` (bit 0 = default, all other
+bits zero), followed by those three text fields. Aliases have 1..64 ASCII bytes
+from letters/digits/underscore/hyphen/space, no leading/trailing space and no
+case-insensitive duplicate. At most one descriptor is default. Queue and driver
+metadata have 1..255 strict UTF-8 bytes, no C0/C1 controls, NUL, malformed scalar
+or all-whitespace value. Driver backend selectors (`:`) are refused. Text is
+preserved exactly, without replacement or normalization. Origin is implicitly
+`bridge-host`; there is no browser/companion/backend/path selector in this body.
+
+The maximum admitted body is 16384 bytes. Counts and individual lengths are
+checked before any variable allocation/copy; truncation, reserved fields,
+quota relationships and trailing data are rejected. Native decoding owns fixed
+metadata arrays, so the input packet can be wiped immediately. Node encoding
+validates the complete selection before allocating output. The codec validates
+limits only; actual job counters, OS acceptance and cleanup are not implemented
+by serialization. The 128-entry deployment allowlist is not sent to a worker;
+only its at most 16 selected bindings are included.
+
+Both implementations share [the fixed vector](tests/fixtures/host-printer-selection-v1.hex).
+Malformed/boundary controls and the dedicated native fuzz target cover this
+metadata grammar, independently of RDP/device integration.
+
+## Host-printer resource snapshot grammar in development
+
+RWI1 kind 62 (`PrinterResourceSample`) is an empty request. Kind 63
+(`PrinterResourceSnapshot`) is its fixed 52-byte response. Both require a
+nonzero correlation ID. These private records observe resource ownership; they
+do not enable printer selection, RDPDR print jobs or public printer capability.
+
+All integers are unsigned big-endian. The response fields are:
+
+| Offset | Field | Bound |
+| --- | --- | --- |
+| 0 | backend sample sequence `u64` | zero only for an all-zero unsupported/empty reply; otherwise nonzero |
+| 8 | logical active jobs `u16` | 0..16 |
+| 10 | logical uncertain jobs `u16` | 0..active jobs |
+| 12 | backend retained jobs `u16` | 0..16 |
+| 14 | backend uncertain jobs `u16` | 0..retained jobs |
+| 16 | cumulative charged job bytes `u64` | at most 4294967296 |
+| 24 | helper process ID `u32` | private worker/Node IPC only |
+| 28 | native sampling error `u32` | private worker/Node IPC only |
+| 32 | helper working-set bytes `u64` | at most 9007199254740991 |
+| 40 | cumulative helper CPU microseconds `u64` | at most 9007199254740991 |
+| 48 | flags `u16` | bit 0 supported, bit 1 sample-valid, bit 2 started, bit 3 retired, bit 4 joined, bit 5 forced; all other bits zero |
+| 50 | reserved `u16` | zero |
+
+The sequence-zero reply requires every other field and flag to be zero. A valid
+sample requires a supported backend and zero native error. A supported but
+invalid sample must carry a nonzero native error; an unsupported backend must
+carry no helper/resource fields. The sequence advances when the RDPDR
+registration's dispatch owner publishes a newer backend snapshot. Node rejects
+sequence regression and unsafe numeric counters. The public session event
+omits helper PID and native error.
+
+Native and TypeScript implementations share
+[the 52-byte fixed vector](tests/fixtures/host-printer-resource-v1.hex) and
+reject truncation, trailing bytes, unknown flags, reserved data and inconsistent
+counters before exposing the snapshot. Full printer/platform acceptance remains
+separate.
+
+## Virtual printer and job downloads in development
+
+A trusted deployment may set `sessions.browserSpool` to an object containing
+`name`, `driver` and optional `maxActiveJobs`, `maxJobBytes`, `maxTotalBytes`.
+The session selects a single `redirection.printers` item with `mode: "spool"`.
+Omitted name and driver use the deployment binding. Explicit values must match.
+A spool and a host printer cannot be selected together. Each mode has a separate
+cache registry. Both require verified peer identity before device attachment.
+
+Private HELLO extension bit 65536 requires bits 32768, 16384 and 1024. The
+worker must have an initialized session file service. RWI1 kind 64
+(`PrinterSpoolPrepare`) uses the same eight-byte request, nonzero correlation
+and kind 59 receipt as printer cache preparation. This distinct request
+selects the virtual backend before connect. No retry through a host queue
+is allowed. Private setup uses one descriptor with queue marker
+`browser-spool`. A queue name alone never selects this backend.
+
+After close and successful sealing, kind 65 (`PrinterJobReady`) carries
+exactly 24 big-endian bytes and request ID zero. Fields in order are schema
+`u16=1`, reserved `u16=0`, consecutive sequence `u32=1..64`, nonzero private
+file key `u64` and size `u64=0..1073741824`. Repeated keys, skipped sequences
+and over-budget sizes fail the session. File operation 13 (`open-spool`)
+uses the open-download record shape but accepts only sealed print files.
+Subsequent read and close-download share the usual single transaction limit.
+Neither uploads nor the drive namespace can address the private print files.
+
+The control WebSocket event `printer.job.ready` carries only
+`{ "jobId": "<32 lowercase hex digits>", "size": 4 }` in its data field.
+The connected owner may recover missed events with
+`GET /v1/sessions/:id/print-jobs`, which returns `{ "jobs": [...] }` in
+completion order. Append `/:jobId` to download a raw driver stream as an
+octet-stream attachment named `print.prn`. The response disables caching
+and content sniffing. HEAD and byte ranges are unsupported. The same owner
+may repeat a download until the session ends. At most 64 jobs are retained
+per session. Existing file quotas can lower this limit. Enabling only the
+virtual printer leaves general file endpoints and drive selection disabled.
+
+## Windows print-helper grammar in development
+
+`RPB1` is a separate inherited worker/helper byte pipe, not a Node/worker RWI1
+kind, network route or enabled printing capability. The helper opens only
+trusted, already selected bridge-host queue metadata. It receives no RDP
+credentials, browser token, arbitrary backend arguments or output-file path.
+All integers are big-endian. Its fixed 32-byte header is:
+
+| Offset | Field | Admission |
+| --- | --- | --- |
+| 0 | magic, four bytes | `RPB1` |
+| 4 | version `u16` | 1 |
+| 6 | operation/direction `u16` | op 1..6, bit 15 for replies; all other bits zero |
+| 8 | body length `u32` | at most 65536, additionally checked by operation |
+| 12 | reserved `u32` | zero |
+| 16 | serial `u64` | nonzero, strictly increasing from 1 without wrap |
+| 24 | ownership token `u64` | nonzero monotonic token, never reused |
+
+Operations are open=1, write=2, finish=3, abort=4, stop=5 and hello=6. Hello is
+only an initial helper reply with zero serial/token. Stop has a zero token;
+finish, abort and stop request bodies are empty. A write body has 1..65536 raw
+bytes. Open has at most 327 bytes: queue length `u16`, document length `u16`,
+reserved-zero `u32`, followed by those UTF-8 strings. Queue length is 1..255,
+with the same strict text validation as selected printer metadata. Commas are
+refused before `OpenPrinter2W`: they select extended job/port/monitor objects
+in [MS-RPRN printer-name syntax](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rprn/24fcd124-035c-4988-a858-3a7d8d6f7b43).
+The document is exactly `freerdp-bridge-` followed by 32 lowercase hex digits
+generated by the worker. Neither string is taken from a browser print request.
+
+Every reply has 16 bytes: outcome `u32` (0=ok, 1=failed, 2=uncertain), accepted
+bytes `u32` (nonzero only for write), OS job ID `u32`, flags `u32` (bit 0 means
+the helper's IO authority is retired; all other bits zero). Successful open
+requires a nonzero OS job ID; failed open has zero. Hello/stop replies have
+outcome ok and zero for the other fields. Worker responses must match the
+outstanding operation, serial, token and known OS job ID; accepted bytes cannot
+exceed that write. There is only one outstanding exchange and no replay or
+restart after transport/authority failure. Unknown results retain ownership.
+
+The helper validates header bounds before reading into its fixed 64-KiB body
+buffer, owns at most 16 jobs and wipes document chunks before replying. Parser
+failure/truncation/sequence errors terminate it. Stop acknowledges the process
+stop request, not print cancellation: exit status 0 requires an empty ownership
+table; retained jobs produce a failure exit. Kernel/process cleanup does not
+turn an unconfirmed OS job into a cancelled one. The RDPDR/worker lifecycle and
+packaged-runtime negotiation gates remain open.
+
+## RDPDR printer IRPs in development
+
+`native/printers/rdpdr_print_wire.*` is an inactive portable device-view codec.
+It adds no provider registration, RWI1 kind, HELLO capability or installed
+printer. The caller owns the SDK IRP and joins every callback before retiring
+the view and its shared job owner. Incoming bodies are borrowed; replies have
+fixed storage for at most five bytes. All printer integers are little-endian.
+
+- CREATE has exactly 32 bytes. The six unused fields accept arbitrary values;
+  `PathLength` is zero. Neither a pathname nor a queue/backend selector is
+  interpreted. The reply is a four-byte public `FileId`.
+- Each view has at most 16 public handle slots, scoped by its printer device.
+  They are reused after CLOSE; they map to separate monotonic private job IDs.
+  Failed creates and uncertain closes remain accounted by the shared job core.
+- CLOSE has 32 ignored padding bytes. Successful completion requires checked
+  backend finish; a failed/partial job cannot commit. Its reply has four zero
+  padding bytes, including on error.
+- WRITE has a 32-byte prefix and at most 1048576 bytes. Declared/actual length
+  must agree before any backend call. Printer offset/padding are ignored;
+  native writes use at most 65536 bytes each. The five-byte response contains
+  the confirmed byte count and zero padding, with the actual result NTSTATUS.
+  Partial failure stops the request and forbids truncated commit. A zero-byte
+  write validates live ownership without backend IO or quota charge.
+- `MinorFunction` has no printer-operation meaning. Unsupported operations
+  return `STATUS_NOT_SUPPORTED`. Malformed requests retire the view and tell
+  the SDK adapter to discard the IRP and fail the channel before mutation.
+
+Closing this view performs no OS IO and does not confirm job cleanup. The
+serialized lifecycle owner must stop the backend, join producers and call
+`Jobs::shutdown()`; uncertainty must remain owned. Shared provider admission,
+resource accounting and actual driver/platform acceptance remain separate.
+
+The field rules follow [MS-RDPEPC CREATE](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpepc/7f28e93f-3f56-49b4-a00e-6f02bf6ac569),
+[FileId lifetime](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpepc/2654f0b5-0694-4d4d-997f-1e9bf2e1caeb),
+[WRITE result semantics](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpepc/2f045ef4-1e94-4141-82da-ace3f715b5ba)
+and [MS-RDPEFS CLOSE padding](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpefs/3ec6627f-9e0f-4941-a828-3fc6ed63d9e7).
+
+### Inactive printer IO dispatcher ownership
+
+`native/printers/dispatch.*` introduces no IPC kind or public capability. It
+serializes job/view IO on one background thread with no FreeRDP API calls.
+The constructing owner submits borrowed bodies up to 1048608 bytes and unique
+nonzero opaque tokens; exactly 16 queued/active/undrained requests may be owned.
+Full/invalid/closed admission retains no token and performs no backend IO.
+The SDK adapter remains responsible for stream bounds and lifetime before
+admission; the dispatcher does not parse or own SDK stream objects.
+
+Polling transfers a fixed reply/token exactly once and releases its slot.
+After stop or malformed input, `discard` forbids sending it as an SDK response.
+The future SDK owner must clear its pointer before invoking a callback that
+may free the IRP, and must discard all remaining tokens while pools are alive.
+Backend stop completes before cleanup starts; one shared backend budget covers
+all jobs. Only actual native-thread join permits destroying views/backend and
+SDK storage. A timeout preserves live ownership, never detaches a callback and
+never confirms OS-job cancellation. Worker activation and shared-provider integration
+are still unimplemented; no current worker command uses this dispatcher.
+
+### Inactive public SDK printer adapter
+
+`native/printers/rdpdr_device.*` adds a public pinned-SDK adapter library without
+adding an IPC kind or worker capability. Shared-provider routing is described
+below. Device registration is context-bound, alias-only and requires
+synchronous static channels with both async flags off. Its announcement has
+bounded UTF16LE alias/driver strings and PRN-digit ports, no host queue path or
+cached fields. The remote printer does not choose a backend or deployment queue.
+
+An accepted SDK IRP retains adapter-owned input under a fixed 16-ticket ledger.
+Before allocation, the adapter checks stream bounds, the 16-byte response header,
+reply capacity, slot and cumulative input-memory bounds. It copies the bounded
+body into a standalone WinPR stream, transfers its existing count-1 reference
+to the IRP and releases the original pooled references. Header/pool metadata is
+fixed-size; the IO dispatcher borrows only this private body. Main completion
+restores a pooled output/header before transferring to the SDK callback. Stop
+discards without constructing a reply. Completed/joined private inputs are
+wiped before SDK release; no live IO buffer is freed. At most 16 bodies of
+1048608 bytes are retained; the current incoming SDK packet remains separately
+bounded by ingress. No SDK pool or dispatch limit is increased.
+Its private monotonic tickets are not pointers
+or public RDP handles. Main-thread pumping removes ownership before invoking
+Complete/Discard; callbacks may destroy their IRP even when reporting failure.
+Duplicate still-borrowed IRPs are never discarded early. Foreign producers
+cause retirement and receive no SDK callback on the foreign thread.
+
+Shutdown joins native IO before draining owned IRPs. Final DEVICE.Free cannot
+return with a live borrowed input because the SDK may immediately free its pool;
+a failed final join terminates the worker closed. Trusted native join budgets
+are 1000..15000 ms, default 3000 ms; they are not session JSON fields. Backend
+and signal lifetimes extend through every callback and final Free acknowledgement.
+
+Cache/config and XPS component handling remains an activation gate. The current
+adapter refuses these messages and advertises no XPS support. This is not
+printer protocol or installed-package acceptance; no worker command currently
+instantiates the adapter. Required cache semantics remain listed in
+[DEVICE_REDIRECTION.md](DEVICE_REDIRECTION.md#inactive-public-sdk-printer-adapter-unreleased).
+
+### Inactive shared RDPDR routing
+
+The internal shared provider can bind a drive registration, a checked-printer
+registration, or both to the same context and loader scope. The legacy bind
+entry remains drive-only. Immutable `DeviceTypes` on its static gate must match
+the registrations or the explicit deferred-printer reservation; empty or
+mismatched roles are refused. Selected
+typed settings contain at most 32 filesystem and 16 printer descriptors, no
+other class and no drive automount. Automatic host-printer enumeration stays
+disabled; only explicit descriptors reach the checked printer registration.
+
+For outgoing client capabilities, the gate fully parses GENERAL v2, selected
+DRIVE v2 and selected PRINTER v1 before mutation. It intersects the peer IO mask
+with `0x15` for printer-only operation or the existing `0x1d1d` managed-drive
+mask for drive/mixed operation. Unsupported flags remain zero. Existing packet,
+pending-write, byte and 64-dispatch-until-idle bounds are unchanged. Accepted
+asynchronous print IRPs release pooled references as specified above, allowing
+the gate to reclaim the SDK pool while their bounded private input remains live.
+
+Unselected services, backend selectors, wrong ABIs, foreign threads and retired
+entries return ABI-correct non-null denials to prevent dynamic-library fallback.
+Loader detach does not release registered device wrappers; final SDK Free and
+the existing joined shutdown contract still govern their lifetime. This route
+introduces no IPC kind, printer activation command or public capability.
+
+The deferred-printer entry reserves the guarded channel without a printer
+registration or printer descriptors. It allows the channel to load before TLS,
+then the trusted RDP owner attaches one checked cache registration after actual
+server verification and scoped cache admission, before `CHANNEL_EVENT_CONNECTED`.
+Attachment requires the same context/thread, an active provider chain and a
+loaded, nonconnecting/nonretired gate. It configures the owned typed descriptors
+once; partial failure permanently refuses channel activation. Device-service
+lookups are non-null denials while attachment is pending. A missing attachment
+refuses `CONNECTED` before calling the SDK's device enumeration. The gate also
+rechecks descriptor classes/automount at that boundary. Foreign contexts,
+foreign threads, duplicate/late attachment and preconfigured registrations are
+refused without replacing the selected owner. Final SDK callbacks still require
+the registration and gate to remain alive after provider detach.
+
+This is an internal ordering primitive, not certificate verification or a new
+trust authority. The production certificate/cache supervisor handshake remains
+required; an SDK fixture that simulates the boundary does not prove it.
+
+## Verified TLS peer observation (unreleased)
+
+Hello schema-1 extension bit `16384` (`verifiedPeer`) requires `connectCore`.
+Old peers omit it. Kind `57 VerifiedPeer` is a worker-to-Node observation with
+request ID zero and exactly 40 payload bytes, validated before allocation:
+big-endian `u16 schema=1`, `u16 certificateFlags`, `u16 port`,
+`u16 reserved=0`, then 32 raw SHA256 certificate fingerprint bytes. The port is
+1..65535; flags use bit 0 for untrusted chain and bit 1 for hostname mismatch,
+with all other bits zero. Flags zero mean strict PKI acceptance; nonzero flags
+require an exact explicit session-only certificate decision. The shared
+[fixed vector](tests/fixtures/verified-peer-v1.hex) binds both codecs.
+
+The worker emits at most one observation for its configured direct endpoint,
+only from the actual pinned TLS certificate callback after verification or
+approved session trust. It checks hostname, port and absence of unsupported
+gateway/redirect/legacy flags; expired/not-yet-valid certificates are refused
+before a prompt and never reach this record. The worker itself retains no
+certificate persistence; the optional trusted-host Node store described in
+[CONNECTION_CORE](docs/CONNECTION_CORE.md) owns explicit remember/remove. The
+ordinary bounded control lane carries the record without changing its limits.
+Node additionally requires the advertised feature, active connection phase,
+matching configured port, and exact previously approved fingerprint/flags for
+session trust. It rejects unapproved, malformed, duplicate, pre-connect,
+post-terminal or unadvertised observations and connected state without the
+required observation. Late valid observations during close cannot restore an
+active identity or emit a host event. The active immutable scalar view is
+cleared on RDP/lifecycle termination.
+
+This private host observation is not forwarded by the HTTP/WS session adapter.
+A decoded record from a caller or fake worker alone proves no TLS identity.
+The observation alone does not derive a principal/route/auth/policy cache scope
+or perform the actual cache-setup handshake. The registry below supplies the
+former; production session binding remains required before activation. Tests separate
+fake IPC faults from an actual native TLS handshake with an owned loopback
+endpoint; that endpoint does not implement an RDP desktop or OS printing. PKI
+tests provide a public temporary CA only to their owned child, preserving
+strict hostname/chain checks and leaving host trust unchanged.
+
+## Host-printer client cache (unreleased, inactive)
+
+The cache component implements Add/Update/Delete/Rename from
+[MS-RDPEPC](https://winprotocoldoc.z19.web.core.windows.net/MS-RDPEPC/%5BMS-RDPEPC%5D.pdf),
+sections 2.2.2 and 3.2.5.1.3. No public printer capability is enabled. The
+ordinary worker validates setup and returns unavailable without opening an OS
+backend; resource, driver and platform acceptance remain required.
+
+| Kind | Private direction | Correlation and payload limit |
+|---|---|---|
+| 52 `PrinterCacheEvent` | worker to Node | nonzero sequential event ID; 12..34844 bytes |
+| 53 `PrinterCacheCommit` | Node to worker | same event ID; 16 bytes |
+| 54 `PrinterCacheSetup` | Node to worker | nonzero RPC ID; 84..545040 bytes |
+| 55 `PrinterCacheSetupResult` | worker to Node | setup RPC ID; 16 bytes |
+| 56 `PrinterCacheFence` | worker to Node | final event ID, including zero; 16 bytes |
+| 58 `PrinterCachePrepare` | Node to worker | nonzero RPC ID; 8 bytes |
+| 59 `PrinterCachePrepareResult` | worker to Node | same RPC ID; 16 bytes |
+| 60 `PrinterCacheDrain` | Node to worker | nonzero RPC ID; empty |
+| 61 `PrinterCacheDrainResult` | worker to Node | same RPC ID; 16 bytes |
+
+Prepare payload is big-endian `u16 schema=1`, `u16 reserved=0`,
+`u32 setupWaitMs` in 100..10000. It arms one deferred RDPDR printer slot
+before connect; after strict TLS verification the worker reports its verified
+peer and waits only until this bounded deadline for setup. Drain stops the RDP
+connection and asks the worker to retire SDK callbacks, outstanding cache
+commits and queued events before it sends its final fence. Prepare and drain
+results use the receipt layout below with status 0 for accepted and 1 for
+unavailable; their revision is zero. These controls are an unreleased private
+extension, advertised only by the explicit test fixture. They do not enable a
+production printer backend or a browser-facing printer capability.
+
+Header limits apply before allocation. The worker does not accept incoming
+event records as printer commands. Setup has a 16-byte big-endian header:
+`u16 schema=1`, `u16 flags=0`, `u32 selectionBytes`, `u32 seedBytes`,
+`u32 reserved=0`, followed by the existing host-printer selection and seed.
+Selection count must equal seed binding count. Physical queue/driver grants
+stay private and must never enter browser events or diagnostics.
+
+The seed header is big-endian `u16 schema=1`, `u16 queueCount`,
+`u16 bindingCount`, `u16 reserved=0`, `u64 revision`. Counts are 1..16,
+queue count is at least binding count, and revision is nonzero. Each entry is
+`u32 logicalId`, `u16 bindingIndex`, `u16 flags`, `u16 nameBytes`,
+`u16 reserved=0`, `u32 configBytes`, then UTF-8 name and opaque BLOB. IDs are
+nonzero/unique; indexes select immutable setup bindings. Flag bit 0 means a
+manual logical queue; other bits are zero. Each binding has exactly one base
+queue. Names are nonempty, at most 255 UTF-8 bytes, without controls, NUL or
+invalid scalars. Duplicate names use ASCII case folding and exact comparison
+of other UTF-8 bytes. Names never authorize device access. BLOB limit is
+32768 bytes and total seed limit is 528640 bytes.
+
+Event payloads preserve the original little-endian RDP body without its
+component/packet header: Add=1, Update=2, Delete=3, Rename=4. Names/drivers are
+strict terminated UTF-16LE, at most 512 bytes and 255 decoded UTF-8 bytes.
+Add accepts only an announced `PRN01`..`PRN16` port and its approved driver;
+ignored PnP data is bounded to 1024 bytes. Declared sizes and exact consumption
+are checked before copying. XPS messages remain unsupported.
+
+All receipts are big-endian `u16 schema=1`, `u16 status`, `u32 reserved=0`,
+`u64 revision`. Setup status: accepted=0 carries the seed revision;
+unavailable=1/refused=2/busy=3 carry zero. Commit status: accepted=0 increments
+revision exactly once; refused=1 retains it. Fence status: clean=0/failed=1,
+with the final revision. Codecs validate layout; lifecycle owners also check
+message-specific status, correlation and revision semantics.
+
+Sink admission copies the bounded event and provisionally updates SDK
+announcement metadata; it is not a commit acknowledgement. Node applies the
+event before its commit reply. There are at most 16 pending native ACKs and a
+separate 16-event output lane (557888 bytes including headers). Nothing is
+silently dropped or overwritten. The complete maximum PCM fixture is now
+88 records / 26649083 queued bytes, plus one in-flight writer record and
+separately bounded SDK/input allocations. Control precedes cache events,
+except that the final cache fence cannot overtake queued cache events.
+
+Setup/commit payloads are loans until their complete private writes join. A
+setup reply cannot release an in-flight seed. Busy input is paused and left
+intact until setup completion or a commit write frees a slot. Reuse requires
+retired SDK callbacks, all event ACKs, an exact clean fence, successful actual
+child exit and joined private IO. Refusal, failed writes, missing/out-of-order
+receipts or uncertain exit taint continuity. Explicit reset is allowed only
+after all seed loans return; stale state is never silently reused.
+
+The internal runtime cache binds one authenticated principal, one verified
+server/route/trust identity and an immutable deployment policy. One lease may
+run per client, with independent clients allowed concurrently. Limits are
+256 records and 4 MiB committed BLOBs, one additional staging BLOB and one
+bounded seed loan. The protocol owner additionally holds one bounded setup
+copy; the IO adapter must account for its outer framing/write storage too.
+It survives disposable workers within that runtime client,
+not service restart. ADR-005 still excludes a bridge-owned profile database.
+A future application preference owner must supply longer-lived persistence.
+
+The internal supervisor registry derives the cache context from its own worker
+identity map. The worker owner captures only the applied direct target, port,
+IP preferences, configured username/domain/auth mode and effective security,
+certificate and TLS policy; it never reads passwords/hashes or gateway/proxy
+credentials into this projection. DNS case/root-dot/IDNA and ordinary IP
+literals normalize; unusual host strings retain an exact tagged identity.
+IP-setting presence is retained where pinned defaults are not assumed.
+Validated peer fingerprint/check flags complete the scope. RDP/lifecycle
+termination invalidates the worker lookup before another client lease can be
+created. Caller-provided peer objects, clones and inherited views do not
+authorize this lookup. The principal is the trusted application identity,
+hashed without reducing its existing 256-code-unit bound.
+
+Each registry owns one immutable policy. A client is an opaque object handle,
+not a string or JSON/browser key; another registry/principal/scope cannot use
+it. At most 16 clients exist across registry instances in one Node supervisor
+module context, so committed BLOB capacity is at most 64 MiB there. Metadata,
+staging BLOBs, per-lease seed/setup copies and carrier/write storage retain
+their separate existing limits. This is not a cross-isolate process budget.
+There is one active transport per client and at most one cache transport per
+worker lifetime. Its slot remains reserved after abort even if the cache has
+returned its seed; only joined transport exit settlement releases it. A stale
+second exit cannot release the next lease. Reset/close/dispose refuse active
+transports; reset retains the original verified scope and cannot rebind a
+rotated certificate. No automatic eviction/reset or filesystem persistence is
+introduced. Trusted owners must explicitly dispose these reservations.
+
+Low-level `begin` still requires a trusted IO supplier to join the actual child,
+reader and every borrowed write before reporting transport exit. The internal
+`attach` path now obtains those functions from the exact `WorkerProcess` identity
+map; callers cannot provide another worker's carrier or request sequence. Its
+private lane uses the existing global decoder and serial carrier writer.
+Ordinary media/control remains with the global dispatcher. Cache replies and
+events never enter public event/HTTP/WS paths.
+
+The inbox retains at most 16 events, one setup reply and one final fence:
+557536 payload bytes, plus bounded packet metadata and one delivered record.
+It validates kind/size/count before copying each decoder-borrowed payload and
+wipes both refused input and retired queued copies. There is only one pending
+pull and one borrowed cache write. One complete setup frame has a separate
+545064-byte carrier reservation alongside the configured ordinary write budget;
+ordinary request admission retains that budget. This applies to framed pipes
+and RWS1. The single borrowed cache frame is subtracted from ordinary admission
+until its actual write callback joins; otherwise a large valid setup could
+prematurely refuse heartbeat/control traffic. RWS1 reserves one extra writer
+record without increasing the ordinary pending-RPC limit. Setup reads and
+writes have the worker RPC deadline; steady-state
+event pulls have no idle print deadline and rely on ordinary worker health.
+
+Cancellation joins the raw write callback before releasing/wiping its loans.
+Retirement waits for the actual child's close event/code, successful carrier
+cleanup and the cache reader/writer pump. Only exit code zero with an exact
+clean fence permits continuity. Missing/failed fences, nonzero/signal exits,
+extra records after a fence and uncertain IO retirement refuse reuse. Unknown
+carrier retirement rejects settlement while keeping its active cache slot.
+Explicit reset cannot bypass an outstanding reservation. Reentrant selection
+validation rechecks the worker claim across registries before handing out IO.
+
+Native TLS scope-only tests still deliberately start no cache IO. Separate
+actual-TLS tests synthesize the seed through the low-level cache protocol,
+then send a full >512 KiB setup to the ordinary native worker. They require its
+actual `unavailable` reply and joined failure; a local writer rejection cannot
+satisfy them. Separate synthetic child-process tests verify successful BLOB
+continuity and actual exit-code handling. None proves OS printing or the
+still-unimplemented native deferred setup/session-manager handshake.
+
+Rename changes the logical queue and future announcements, never a physical
+host queue. Manual queues inherit approved bindings and are never default.
+Delete removes a manual record; for a base it clears configuration and keeps
+the selected queue. None of these events can select a physical driver/backend.
+The native owner now has a bounded `CacheOutbox`: at most 16 independently
+owned event bodies, admitted before the SDK callback returns. A nonblocking
+flush keeps the first body intact on writer busy/full and wipes it only after
+the sender accepts its own copy. The native 16-unacknowledged-event ledger
+spans this handoff and the writer; outbox and driver capacities cannot be used
+to admit extra unacknowledged events. During transfer one extra bounded body
+copy may exist; the driver's in-flight record remains separately accounted.
+
+The internal `PrinterCacheTransport` pulls one record at a time and awaits the
+complete commit write before reading the next. Its injected private IO owner
+must bound/cancel reads, validate headers before allocation and serialize all
+writes with ordinary control. A read transfers an independently owned payload;
+it must not return a reusable view into the IO provider's retained input chunk.
+Fragmented readers drain available bytes before waiting for more; repeatedly
+waiting for a whole body while partial data is buffered can starve the IO loop.
+Unrelated control returns to that dispatcher.
+Abort taints continuity immediately; the IO owner still cancels and joins its
+operations before disposal. Neither setup nor commit buffers are wiped while
+a writer borrows them. Late consumed records after cancellation are wiped and
+cannot revive the client. Calling exit settlement with live IO is refused.
+
+The linked test fixture uses real SDK SVC announcements and separate processes
+over framed pipes and Linux RWS1, with synthetic server cache events and a backend
+that cannot print. It checks expected names and exact BLOBs across process restarts, maximum
+16 queues, ordered bursts, foreign-driver refusal, crash and pending overflow.
+The RWS1 variant uses the actual IPC-only Node addon, joins its private packet
+handles before cache settlement, repeats ten lifecycles without descriptor
+growth and cancels a pending pull without restoring continuity.
+This is not an RDP connection or OS-printer acceptance. The supervisor registry
+and worker-derived scope now have separate component/TLS evidence; production
+session/cache IO binding and the remaining resource/OS/driver gates are still
+required before activation.

@@ -10,6 +10,9 @@
 #include "microphone.hpp"
 #include "microphone_opus.hpp"
 #include "opus_audio.hpp"
+#include "verified_peer.hpp"
+#include "../printers/cache_ipc.hpp"
+#include "host_printers.hpp"
 #include <algorithm>
 #include <limits>
 
@@ -42,6 +45,8 @@ static std::uint32_t limit(Kind kind) {
   case Kind::configure_ack:
   case Kind::secret_ack:
   case Kind::connect:
+  case Kind::connect_with_port_audit:
+  case Kind::connect_with_port_audit_v2:
   case Kind::connect_ack:
   case Kind::certificate_decision_ack:
   case Kind::input_ack:
@@ -63,11 +68,13 @@ static std::uint32_t limit(Kind kind) {
   case Kind::configure:
     return static_cast<std::uint32_t>(maximum_configure_bytes);
   case Kind::secret:
-    return 4096;
+    return 4610; // Schema 18 wraps the RDP password and a pair of 255-byte proxy credentials.
   case Kind::state:
     return 8;
   case Kind::certificate:
     return 42;
+  case Kind::verified_peer:
+    return static_cast<std::uint32_t>(verified_peer_bytes);
   case Kind::certificate_decision:
     return 41;
   case Kind::capture:
@@ -107,6 +114,31 @@ static std::uint32_t limit(Kind kind) {
     return static_cast<std::uint32_t>(files::max_record_bytes);
   case Kind::host_inventory_result:
     return 65536;
+  case Kind::printer_cache_event:
+    return static_cast<std::uint32_t>(::bridge::printers::rdpdr::maximum_cache_event);
+  case Kind::printer_cache_setup:
+    return static_cast<std::uint32_t>(::bridge::printers::rdpdr::maximum_cache_setup);
+  case Kind::printer_cache_commit:
+  case Kind::printer_cache_setup_result:
+  case Kind::printer_cache_fence:
+  case Kind::printer_cache_prepare_result:
+  case Kind::printer_cache_drain_result:
+    return 16;
+  case Kind::printer_job_ready:
+    return 24;
+  case Kind::host_port_activity:
+    return 32;
+  case Kind::host_port_activity_v2:
+    return 40;
+  case Kind::printer_spool_prepare:
+  case Kind::printer_cache_prepare:
+    return 8;
+  case Kind::printer_cache_drain:
+    return 0;
+  case Kind::printer_resource_sample:
+    return 0;
+  case Kind::printer_resource_snapshot:
+    return static_cast<std::uint32_t>(printers::resource_snapshot_bytes);
   case Kind::frame_avc:
     return static_cast<std::uint32_t>(max_jpeg_bytes + avc_metadata_bytes + max_avc_config_bytes);
   }
@@ -132,14 +164,25 @@ void validate_header(const Header &header) {
                         kind == Kind::input_touch || kind == Kind::audio_opus ||
                         kind == Kind::microphone_opus || kind == Kind::clipboard_command ||
                         kind == Kind::clipboard_result || kind == Kind::file_command || kind == Kind::file_result ||
-                        kind == Kind::host_inventory_result;
+                        kind == Kind::host_inventory_result || kind == Kind::printer_cache_event || kind == Kind::printer_cache_setup;
   if (length > maximum || (!variable && length != maximum) ||
+      ((kind == Kind::printer_cache_event || kind == Kind::printer_cache_commit || kind == Kind::printer_cache_setup ||
+        kind == Kind::printer_cache_setup_result || kind == Kind::printer_cache_prepare ||
+        kind == Kind::printer_cache_prepare_result || kind == Kind::printer_cache_drain ||
+        kind == Kind::printer_cache_drain_result || kind == Kind::printer_resource_sample ||
+        kind == Kind::printer_spool_prepare || kind == Kind::printer_resource_snapshot) && !header.request_id) ||
+      (kind == Kind::printer_job_ready && header.request_id) ||
+      ((kind == Kind::host_port_activity || kind == Kind::host_port_activity_v2) && header.request_id) ||
+      ((kind == Kind::connect_with_port_audit || kind == Kind::connect_with_port_audit_v2) && !header.request_id) ||
+      (kind == Kind::printer_cache_event && length < 12) ||
+      (kind == Kind::printer_cache_setup && length < 84) ||
       ((kind == Kind::host_inventory || kind == Kind::host_inventory_result) && !header.request_id) ||
       (kind == Kind::host_inventory_result && length < 16) ||
       ((kind == Kind::file_command || kind == Kind::file_result) &&
        (length < files::metadata_bytes || !header.request_id)) ||
       (kind == Kind::microphone_state && header.request_id) ||
       (kind == Kind::clipboard_state && header.request_id) ||
+      (kind == Kind::verified_peer && header.request_id) ||
       ((kind == Kind::clipboard_command || kind == Kind::clipboard_result) &&
        (length < clipboard::metadata_bytes || !header.request_id)) ||
       (kind == Kind::frame && length < frame_metadata_bytes) ||

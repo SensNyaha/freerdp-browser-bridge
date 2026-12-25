@@ -7,8 +7,9 @@ behavior are verified on a controlled remote desktop.
 A named Windows Notepad smoke now verifies committed Latin/Cyrillic/Japanese/
 supplementary text, a small physical-key/modifier/reset case and fixed left
 click through actual application/CLIPRDR readback. Full layout/OS-IME, multiline,
-button/wheel/touch and disconnect-held-input gates remain open.
-[Current evidence](history/iterations/301-350.md#iteration-303).
+button/wheel/touch and broader physical/Windows disconnect-held-input gates
+remain open; target owned-XRDP release boundaries pass
+[Iteration 501](ITERATION_501.md). [Current evidence](history/iterations/301-350.md#iteration-303).
 
 The current Release public-viewer / Notepad keyboard slice additionally passes
 exact Shift/number readback, Ctrl/Shift/Alt release after blur/reset and held
@@ -22,16 +23,19 @@ left/right/middle button pairs, captured drag and both wheel directions on both
 axes. Fixed CLIPRDR scalar receipts also confirm left-button blur release and
 middle-button release across detach/fresh-token reattachment. The page prevents
 default wheel scrolling: this accepts application event delivery, not content
-scrolling, arbitrary drop targets or physical hardware. Hard transport-loss-held
-input and broader platform profiles remain open.
+scrolling, arbitrary drop targets or physical hardware. Target owned-XRDP
+hard transport-loss-held input now passes
+[Iteration 501](ITERATION_501.md); Windows application hard-loss and broader
+platform profiles remain open.
 [Actual pointer evidence](history/iterations/351-400.md#iteration-396).
 
 Agreed transport boundary (2026-10-21): after a hard TCP loss, immediate remote
 release cannot be guaranteed because the release records cannot be delivered.
 The user accepts this for production provided the next RDP client connection
 clears preserved button state. Blur/detach on a live connection still requires
-immediate owned release. A new-connection standard-button reset is being
-verified; its preparation alone is not accepted behavior.
+immediate owned release. The new-connection standard-button reset is verified
+for the named owned-XRDP path in [399](history/iterations/351-400.md#iteration-399)
+and [501](ITERATION_501.md); its preparation alone is insufficient.
 
 An isolated [native touch foundation](#native-touch-foundation) is also tested.
 It is not connected to worker IPC or browser input and does not advertise RDPEI support.
@@ -43,6 +47,15 @@ state inherited from a lost connection. Actual owned-XRDP/public-viewer
 recovery and the previous-worker negative control pass [399](history/iterations/351-400.md#iteration-399).
 Hard TCP loss itself cannot guarantee remote release; broader reconnect and
 keyboard/layout acceptance remain separate.
+
+[Iteration 501](ITERATION_501.md) extends the accepted owned-XRDP boundary
+through the Node `SessionManager` worker-replacement path on exact Astra Linux
+1.7.5 and RED OS 7.3: explicit reset, detach, close and controlled
+transport-loss reconnect release Control+Shift with left/right buttons as read
+by an independent X11 observer, refuse stale leases/tokens and join cleanup.
+Legacy Astra Linux 1.7.4 XRDP 0.9.21.1 aborts on input and is not counted;
+Windows application hard-loss, physical hardware and layout/IME matrices remain
+other gates.
 
 The linked Windows worker advertises `basicInput` (HELLO bit 5); the foundation
 worker does not. This capability covers physical set-1 keyboard events, absolute

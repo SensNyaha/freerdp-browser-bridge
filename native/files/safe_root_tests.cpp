@@ -1013,6 +1013,74 @@ TEST_CASE("Owned upload stays hidden until closed atomic publish and replacement
   REQUIRE(store.info(first.info.id).status == StoreStatus::missing);
 }
 
+#ifdef _WIN32
+TEST_CASE("Windows sharing violation preserves a staged replacement and its quota", "[file-commit]") {
+  Fixture fixture;
+  OwnedStore owned(fixture, {{8, 4, 2}, 4096});
+  auto &store = owned.value;
+  const auto original = store.create_entry(0, "final", EntryKind::file);
+  const auto staged = store.begin_upload(0, "final");
+  REQUIRE(original.status == StoreStatus::ok);
+  REQUIRE(staged.status == StoreStatus::ok);
+  const std::array<std::uint8_t, 4> saved{1, 2, 3, 4}, incoming{8, 7, 6, 5};
+  auto writer = store.open(original.info.id, RootAccess::read_write);
+  auto upload = store.open_upload(staged.info.id);
+  REQUIRE(writer.status == StoreStatus::ok);
+  REQUIRE(upload.status == StoreStatus::ok);
+  REQUIRE(writer.view.write(0, saved).bytes == saved.size());
+  REQUIRE(upload.view.write(0, incoming).bytes == incoming.size());
+  writer.view.close();
+  upload.view.close();
+  {
+    // The restriction comes from an independent OS handle. The sandbox
+    // has no open views that could refuse replacement before the OS check.
+    struct Reader {
+      HANDLE value;
+      ~Reader() {
+        if (value != INVALID_HANDLE_VALUE && !CloseHandle(value)) std::terminate();
+      }
+    } reader{CreateFileW((fixture.root / ".data" / "final").c_str(), GENERIC_READ,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                          FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+    REQUIRE(reader.value != INVALID_HANDLE_VALUE);
+    REQUIRE(store.publish_upload(staged.info.id, true).status == StoreStatus::busy);
+    REQUIRE(store.info(staged.info.id).status == StoreStatus::missing);
+    const auto page = store.list(0);
+    REQUIRE(page.status == StoreStatus::ok);
+    REQUIRE(page.entries.size() == 1);
+    REQUIRE(page.entries.front().id == original.info.id);
+    std::array<std::uint8_t, 4> actual{};
+    DWORD bytes = 0;
+    REQUIRE(ReadFile(reader.value, actual.data(), static_cast<DWORD>(actual.size()), &bytes, nullptr));
+    REQUIRE(bytes == actual.size());
+    REQUIRE(actual == saved);
+    REQUIRE(store.usage().bytes == 8);
+    REQUIRE(store.usage().entries == 2);
+    REQUIRE(store.usage().reserved_bytes == 0);
+    REQUIRE_FALSE(store.usage().retired);
+    REQUIRE(store.remove(staged.info.id) == StoreStatus::ok);
+    REQUIRE(store.usage().bytes == 4);
+    REQUIRE(store.usage().entries == 1);
+  }
+  const auto retry = store.begin_upload(0, "final");
+  REQUIRE(retry.status == StoreStatus::ok);
+  auto next = store.open_upload(retry.info.id);
+  REQUIRE(next.status == StoreStatus::ok);
+  REQUIRE(next.view.write(0, incoming).bytes == incoming.size());
+  next.view.close();
+  REQUIRE(store.publish_upload(retry.info.id, true).status == StoreStatus::ok);
+  REQUIRE(store.info(original.info.id).status == StoreStatus::missing);
+  REQUIRE(store.usage().bytes == 4);
+  auto final = store.open(retry.info.id, RootAccess::read_only);
+  REQUIRE(final.status == StoreStatus::ok);
+  std::array<std::uint8_t, 4> actual{};
+  REQUIRE(final.view.read(0, actual).bytes == actual.size());
+  REQUIRE(actual == incoming);
+  final.view.close();
+  REQUIRE(clean_store(store) == StoreStatus::ok);
+}
+#endif
+
 TEST_CASE("Upload target parent identity survives a move while its staged writer is active") {
   Fixture fixture;
   OwnedStore owned(fixture);
@@ -2518,4 +2586,162 @@ TEST_CASE("Managed rename never falls back to copying or overwriting when rename
   REQUIRE(host_read(fixture.root / "final") == "target sentinel");
   REQUIRE_FALSE(std::filesystem::exists(fixture.root / "new"));
 }
+
+TEST_CASE("Failed Linux publication preserves committed bytes and holds quota until abort",
+          "[file-commit]") {
+  Fixture fixture;
+  const auto child = fork();
+  REQUIRE(child >= 0);
+  if (child == 0) {
+    OwnedStore owned(fixture, {{8, 4, 2}, 4096});
+    auto &store = owned.value;
+    const auto original = store.create_entry(0, "final", EntryKind::file);
+    const auto staged = store.begin_upload(0, "final");
+    if (original.status != StoreStatus::ok || staged.status != StoreStatus::ok) _exit(2);
+    const std::array<std::uint8_t, 4> existing{1, 2, 3, 4}, incoming{8, 7, 6, 5};
+    auto writer = store.open(original.info.id, RootAccess::read_write);
+    auto upload = store.open_upload(staged.info.id);
+    if (writer.status != StoreStatus::ok || upload.status != StoreStatus::ok ||
+        writer.view.write(0, existing).bytes != existing.size() ||
+        upload.view.write(0, incoming).bytes != incoming.size()) _exit(3);
+    writer.view.close();
+    upload.view.close();
+
+    // Install only in this child, after all writes. Inject ENOSPC at the
+    // renameat2 syscall while leaving inspection and abort available.
+    sock_filter instructions[] = {
+        {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
+        {BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 316},
+        {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ERRNO | ENOSPC},
+        {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW}};
+    sock_fprog filter{static_cast<unsigned short>(std::size(instructions)), instructions};
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+        prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter) != 0) _exit(4);
+    if (store.publish_upload(staged.info.id, true).status != StoreStatus::disk_full) _exit(5);
+    const auto list = store.list(0);
+    const auto used = store.usage();
+    if (list.status != StoreStatus::ok || list.entries.size() != 1 ||
+        list.entries.front().id != original.info.id ||
+        store.info(staged.info.id).status != StoreStatus::missing ||
+        used.bytes != 8 || used.reserved_bytes || used.entries != 2 || used.retired)
+      _exit(6);
+    auto reader = store.open(original.info.id, RootAccess::read_only);
+    std::array<std::uint8_t, 4> bytes{};
+    if (reader.status != StoreStatus::ok ||
+        reader.view.read(0, bytes).bytes != bytes.size() || bytes != existing) _exit(7);
+    reader.view.close();
+    if (store.remove(staged.info.id) != StoreStatus::ok ||
+        store.usage().bytes != 4 || store.usage().entries != 1) _exit(8);
+    const auto fresh = store.create_entry(0, "fresh", EntryKind::file);
+    auto output = store.open(fresh.info.id, RootAccess::read_write);
+    if (fresh.status != StoreStatus::ok || output.status != StoreStatus::ok ||
+        output.view.write(0, incoming).bytes != incoming.size() ||
+        store.usage().bytes != 8) _exit(9);
+    output.view.close();
+    if (clean_store(store) != StoreStatus::ok) _exit(10);
+    _exit(0);
+  }
+  int result = 0;
+  pid_t waited;
+  do {
+    waited = waitpid(child, &result, 0);
+  } while (waited < 0 && errno == EINTR);
+  REQUIRE(waited == child);
+  REQUIRE(WIFEXITED(result));
+  REQUIRE(WEXITSTATUS(result) == 0);
+  REQUIRE(std::filesystem::is_empty(fixture.root));
+}
 #endif
+
+TEST_CASE("Selected RDPDR drive and printer capabilities preserve peer subsets and validate before mutation") {
+  for (const auto roles : {wire::DeviceTypes{true, false}, wire::DeviceTypes{false, true}, wire::DeviceTypes{true, true}}) {
+    std::vector<std::uint8_t> valid;
+    little(valid, 0x4472, 2);little(valid, 0x4350, 2);
+    little(valid, 1U + unsigned(roles.drives) + unsigned(roles.printers), 2);little(valid, 0, 2);
+    little(valid, 1, 2);little(valid, 44, 2);little(valid, 2, 4);valid.resize(52, 0xff);
+    if (roles.printers) { little(valid, 2, 2);little(valid, 8, 2);little(valid, 1, 4); }
+    if (roles.drives) { little(valid, 4, 2);little(valid, 8, 2);little(valid, 2, 4); }
+    auto packet = valid;
+    REQUIRE(wire::restrict_capabilities(packet, roles));
+    REQUIRE(get_little(packet, 28, 4) == (roles.drives ? wire::managed_io_mask : 0x15U));
+    for (const auto at : {32U, 40U, 44U}) REQUIRE(get_little(packet, at, 4) == 0);
+    REQUIRE(get_little(packet, 36, 4) == 0xffffffffU);
+    auto subset = valid;subset[28] = 1;subset[29] = subset[30] = subset[31] = 0;
+    REQUIRE(wire::restrict_capabilities(subset, roles));REQUIRE(get_little(subset, 28, 4) == 1);
+    for (std::size_t n = 0; n < valid.size(); ++n) {
+      packet.assign(valid.begin(), valid.begin() + n);const auto original = packet;
+      REQUIRE_FALSE(wire::restrict_capabilities(packet, roles));REQUIRE(packet == original);
+    }
+    for (std::size_t at = 52; at < valid.size(); at += 8) {
+      for (const auto offset : {0U, 2U, 4U, 6U}) {
+        packet = valid;packet[at + offset] = 0xff;const auto original = packet;
+        REQUIRE_FALSE(wire::restrict_capabilities(packet, roles));REQUIRE(packet == original);
+      }
+    }
+    if (roles.printers) {
+      packet = valid;const auto original = packet;
+      REQUIRE_FALSE(wire::restrict_capabilities(packet, {true, false}));REQUIRE(packet == original);
+    }
+    if (roles.drives) {
+      packet = valid;const auto original = packet;
+      REQUIRE_FALSE(wire::restrict_capabilities(packet, {false, true}));REQUIRE(packet == original);
+    }
+    if (roles.drives && roles.printers) {
+      packet = valid;std::copy_n(packet.data() + 52, 8, packet.data() + 60);const auto original = packet;
+      REQUIRE_FALSE(wire::restrict_capabilities(packet, roles));REQUIRE(packet == original);
+    }
+  }
+}
+
+TEST_CASE("Selected RDPDR port capabilities admit one bounded serial or parallel subset") {
+  const wire::DeviceTypes serial{.drives = false, .printers = false, .serial = true, .parallel = false};
+  const wire::DeviceTypes parallel{.drives = false, .printers = false, .serial = false, .parallel = true};
+  const wire::DeviceTypes both{.drives = false, .printers = false, .serial = true, .parallel = true};
+  const wire::DeviceTypes mixed{.drives = true, .printers = false, .serial = true, .parallel = true};
+  const auto build = [&](bool drive) {
+    std::vector<std::uint8_t> packet;
+    little(packet, 0x4472, 2);little(packet, 0x4350, 2);
+    little(packet, 2U + unsigned(drive), 2);little(packet, 0, 2);
+    little(packet, 1, 2);little(packet, 44, 2);little(packet, 2, 4);packet.resize(52, 0xff);
+    if (drive) { little(packet, 4, 2);little(packet, 8, 2);little(packet, 2, 4); }
+    little(packet, 3, 2);little(packet, 8, 2);little(packet, 1, 4);
+    return packet;
+  };
+  for (const auto &[roles, drive] : {std::pair{serial, false}, {parallel, false}, {both, false}, {mixed, true}}) {
+    auto packet = build(drive);
+    const auto original = packet;
+    REQUIRE(wire::restrict_capabilities(packet, roles));
+    REQUIRE(get_little(packet, 28, 4) == (drive ? wire::managed_io_mask | 0x9dU : 0x9dU));
+    for (const auto at : {32U, 40U, 44U}) REQUIRE(get_little(packet, at, 4) == 0);
+    for (std::size_t n = 0; n < original.size(); ++n) {
+      packet.assign(original.begin(), original.begin() + n);
+      const auto truncated = packet;
+      REQUIRE_FALSE(wire::restrict_capabilities(packet, roles));REQUIRE(packet == truncated);
+    }
+  }
+  auto packet = build(false);
+  REQUIRE_FALSE(wire::restrict_capabilities(packet, wire::DeviceTypes{.drives = false}));
+  auto duplicate = build(false);
+  const auto port_at = duplicate.size() - 8;
+  duplicate.resize(port_at + 16);
+  std::copy_n(duplicate.data() + port_at, 8, duplicate.data() + port_at + 8);
+  duplicate[4] = 3;duplicate[5] = 0; // Three capability sets: general plus two ports.
+  REQUIRE_FALSE(wire::restrict_capabilities(duplicate, mixed)); // Three sets fit the count bound.
+  auto absent = build(true);
+  absent.resize(absent.size() - 8);
+  absent[4] = 2;
+  const auto before_refusal = absent;
+  REQUIRE_FALSE(wire::restrict_capabilities(absent, mixed));
+  REQUIRE(absent == before_refusal);
+  for (const auto& [type, size, version] : {std::tuple{2, 8, 1}, {3, 12, 1}, {3, 8, 2}}) {
+    auto bad = build(false);
+    bad[port_at] = static_cast<std::uint8_t>(type);
+    bad[port_at + 1] = static_cast<std::uint8_t>(type >> 8);
+    bad[port_at + 2] = static_cast<std::uint8_t>(size);
+    bad[port_at + 3] = static_cast<std::uint8_t>(size >> 8);
+    bad[port_at + 4] = static_cast<std::uint8_t>(version);
+    bad[port_at + 5] = bad[port_at + 6] = bad[port_at + 7] = 0;
+    const auto original = bad;
+    REQUIRE_FALSE(wire::restrict_capabilities(bad, both));REQUIRE(bad == original);
+  }
+}

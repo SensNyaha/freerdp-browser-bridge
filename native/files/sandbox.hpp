@@ -137,6 +137,13 @@ public:
   std::pair<StoreStatus, ScopedSandbox> scope(NativeFileId root, RootAccess);
   EntryResult create_entry(NativeFileId parent, std::string_view name, EntryKind kind);
   EntryResult begin_upload(NativeFileId parent, std::string_view name);
+  // Print jobs stay in private staging for their whole lifetime. Only the
+  // spool backend can write a draft. Sealing permanently disables mutation.
+  EntryResult begin_spool();
+  ViewResult open_spool_writer(NativeFileId id);
+  StoreStatus seal_spool(NativeFileId id, std::uint64_t size);
+  ViewResult open_spool(NativeFileId id);
+  StoreStatus abort_spool(NativeFileId id);
   EntryResult publish_upload(NativeFileId id, bool replace = false);
   ViewResult open(NativeFileId id, RootAccess access);
   // Stable HTTP download: all writes/resize, including already-open writers,

@@ -23,6 +23,8 @@ class StaticGate {
 public:
   using Clock = std::uint64_t (*)();
   explicit StaticGate(rdpContext &, Clock = monotonic_ms);
+  StaticGate(rdpContext &, DeviceTypes, Clock = monotonic_ms);
+  bool supports(DeviceTypes) const noexcept;
   ~StaticGate();
   StaticGate(const StaticGate &) = delete;
   StaticGate &operator=(const StaticGate &) = delete;
@@ -36,9 +38,14 @@ public:
   static std::uint64_t monotonic_ms();
 
 private:
+  friend class Provider;
+  bool defer_devices() noexcept;
+  bool device_binding_open(const rdpContext &) const noexcept;
+  bool attach_devices() noexcept;
   rdpContext &context_;
   const Clock clock_;
   const std::thread::id thread_;
+  const DeviceTypes device_types_;
   CHANNEL_ENTRY_POINTS_FREERDP_EX host_{}, wrapped_{};
   LPVOID handle_ = nullptr, delegate_user_ = nullptr;
   PCHANNEL_INIT_EVENT_EX_FN delegate_init_ = nullptr;
@@ -51,6 +58,9 @@ private:
   std::atomic<bool> failed_{false}, host_terminated_{false};
   bool attempted_ = false, registered_ = false, installing_ = false;
   bool initialized_ = false, connected_ = false, disconnected_ = false;
+  bool device_binding_pending_ = false;
+  bool installing_devices_ = false, ports_negotiated_ = false;
+  std::atomic<bool> ports_announced_{false};
   bool retiring_ = false, retired_ = false, finalizing_ = false;
   bool busy_ = false, writing_ = false, closing_ = false, completing_ = false;
   bool init_observed_ = false;

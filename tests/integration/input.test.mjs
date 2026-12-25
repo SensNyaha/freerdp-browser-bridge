@@ -1,3 +1,4 @@
+import { closeOwnedBrowser } from '../fixtures/browser-close.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -320,7 +321,7 @@ test(
           assert.equal(sent.length, count);
           await page.evaluate(() => window.touchDispose());
         } finally {
-          await browser.close();
+          await closeOwnedBrowser(browser);
         }
       },
       { touch: true },
@@ -524,7 +525,7 @@ test(
         assert.equal(await page.locator('textarea').inputValue(), '');
         assert.equal(ws.readyState, WebSocket.OPEN);
       } finally {
-        await browser.close();
+        await closeOwnedBrowser(browser);
       }
     });
   },
@@ -617,7 +618,7 @@ test(
         assert.equal(ws.readyState, WebSocket.OPEN);
         await page.evaluate(() => window.disposeInternational());
       } finally {
-        await browser.close();
+        await closeOwnedBrowser(browser);
       }
     });
   },
@@ -796,7 +797,7 @@ test(
         await eventually(() => sent.at(-1)?.type === 'reset');
         assert.equal(ws.readyState, WebSocket.OPEN);
       } finally {
-        await browser.close();
+        await closeOwnedBrowser(browser);
       }
     });
   },
@@ -940,7 +941,7 @@ test(
         });
         assert.equal(ws.readyState, WebSocket.OPEN);
       } finally {
-        await browser.close();
+        await closeOwnedBrowser(browser);
       }
     });
   },
@@ -1094,7 +1095,7 @@ test(
         await new Promise((done) => setTimeout(done, 30));
         assert.equal(ws.readyState, WebSocket.OPEN);
       } finally {
-        await browser.close();
+        await closeOwnedBrowser(browser);
       }
     });
   },

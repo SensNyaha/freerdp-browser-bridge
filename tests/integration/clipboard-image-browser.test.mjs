@@ -1,3 +1,4 @@
+import { closeOwnedBrowser } from '../fixtures/browser-close.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
@@ -146,7 +147,7 @@ for (const mode of ['bidirectional', 'server-to-browser', 'browser-to-server'])
         );
         assert.deepEqual(errors, []);
       } finally {
-        await browser?.close();
+        await closeOwnedBrowser(browser);
         await server.close();
         worker.image.rgba.fill(0);
         worker.written?.rgba.fill(0);

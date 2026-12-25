@@ -5,6 +5,7 @@ import {
   SessionError,
   SessionManager,
 } from '../../packages/node-bridge/dist/index.js';
+import { HostPrinterClientRegistry } from '../../packages/node-bridge/dist/host-printer-clients.js';
 import { eventually, fakeFactory } from '../fixtures/session-worker.mjs';
 
 const a = { id: 'principal-a' };
@@ -241,6 +242,10 @@ const config = () => ({
   target: { host: 'rdp.example.test' },
   auth: { username: 'example-user', password: randomBytes(24).toString('hex') },
 });
+const printerConfig = (mode = 'host') => ({
+  ...config(),
+  redirection: { printers: [{ mode, name: 'Office' }] },
+});
 const expectCode = (code) => (error) =>
   error.code === code && !error.message.includes('untrusted');
 async function withManager(options, run) {
@@ -251,6 +256,133 @@ async function withManager(options, run) {
     await manager.shutdown();
   }
 }
+
+test('host printer selection is refused without trusted policy or a worker binding', async () => {
+  const withoutPolicy = fakeFactory();
+  await withManager(withoutPolicy, async (manager) => {
+    assert.throws(
+      () => manager.create(printerConfig(), a, '127.0.0.1'),
+      expectCode('INVALID_SESSION_CONFIG'),
+    );
+    assert.equal(withoutPolicy.workers.length, 0);
+  });
+
+  const factory = fakeFactory();
+  await withManager(
+    {
+      ...factory,
+      hostPrinters: {
+        allow: [{ name: 'Office', queue: 'PRIVATE-QUEUE', driver: 'Generic' }],
+      },
+    },
+    async (manager) => {
+      assert.throws(
+        () => manager.create(printerConfig(), a, '127.0.0.1'),
+        expectCode('RDP_SETTING_NOT_IMPLEMENTED'),
+      );
+      assert.equal(factory.workers.length, 1);
+      assert.equal(factory.workers[0].terminated, 1);
+    },
+  );
+});
+
+test('host printer selection reaches only a trusted worker binding and spool mode stays unavailable', async () => {
+  const worker = fakeFactory().workerFactory();
+  let binding;
+  worker.bindHostPrinterCache = (value) => {
+    binding = value;
+  };
+  const manager = new SessionManager({
+    hostPrinters: {
+      allow: [{ name: 'Office', queue: 'PRIVATE-QUEUE', driver: 'Generic' }],
+    },
+    workerFactory: () => worker,
+  });
+  try {
+    assert.throws(
+      () => manager.create(printerConfig('spool'), a, '127.0.0.1'),
+      expectCode('RDP_SETTING_NOT_IMPLEMENTED'),
+    );
+    assert.equal(binding, undefined);
+    const created = manager.create(printerConfig(), a, '127.0.0.1');
+    await eventually(
+      () => manager.get(created.sessionId, a).state === 'connected',
+    );
+    assert.equal(typeof binding?.attach, 'function');
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test('host printer resource diagnostics retain uncertain jobs without private helper identity', async () => {
+  const worker = fakeFactory().workerFactory();
+  worker.bindHostPrinterCache = () => {};
+  const manager = new SessionManager({
+    hostPrinters: {
+      allow: [{ name: 'Office', queue: 'PRIVATE-QUEUE', driver: 'Generic' }],
+    },
+    workerFactory: () => worker,
+  });
+  try {
+    const created = manager.create(printerConfig(), a, '127.0.0.1');
+    await eventually(
+      () => manager.get(created.sessionId, a).state === 'connected',
+    );
+    const diagnostics = {
+      activeJobs: 1,
+      uncertainJobs: 1,
+      backendRetained: 1,
+      backendUncertain: 1,
+      chargedBytes: 65536,
+      helperResourceState: 'unsupported',
+      started: false,
+      retired: false,
+      joined: false,
+      forced: false,
+    };
+    let observed;
+    manager.once('event', (event) => {
+      if (event.type === 'host-printer.resources') observed = event;
+    });
+    worker.emit('host-printer-resources', diagnostics);
+    assert.deepEqual(
+      manager.get(created.sessionId, a).hostPrinterResources,
+      diagnostics,
+    );
+    assert.equal(observed?.hostPrinterResources?.uncertainJobs, 1);
+    assert.equal('helperPid' in observed.hostPrinterResources, false);
+    worker.emit('host-printer-resources', { ...diagnostics, chargedBytes: 0 });
+    await eventually(
+      () => manager.get(created.sessionId, a).state === 'failed',
+    );
+    assert.equal(
+      manager.get(created.sessionId, a).error.code,
+      'WORKER_INVALID_STATE',
+    );
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test('session manager shutdown disposes its host printer cache registry', async () => {
+  const dispose = HostPrinterClientRegistry.prototype.dispose;
+  let disposals = 0;
+  HostPrinterClientRegistry.prototype.dispose = function (...args) {
+    disposals++;
+    return dispose.apply(this, args);
+  };
+  const manager = new SessionManager({
+    hostPrinters: {
+      allow: [{ name: 'Office', queue: 'PRIVATE-QUEUE', driver: 'Generic' }],
+    },
+  });
+  try {
+    await manager.shutdown();
+    assert.equal(disposals, 1);
+  } finally {
+    HostPrinterClientRegistry.prototype.dispose = dispose;
+  }
+});
 
 test('fake-backend manager: forced cleanup owns capacity until termination completion and bounds faulty promises', async () => {
   const factory = fakeFactory('close-hang');

@@ -5,7 +5,7 @@ container mounts no host devices or PC/SC socket. These optional arguments do
 not activate redirection: the packaged backend, explicit administrator policy,
 session capability and the device-specific acceptance test must all support it.
 
-Current public configuration validation rejects non-empty USB, serial,
+Public 0.7.0 configuration validation rejects non-empty USB, serial,
 parallel and smartcard selections and host printer selections. Compiled FreeRDP
 channels are build diagnostics, not accepted device capabilities. The mappings
 below have not been executed against physical devices; Stage 8 remains open.
@@ -21,7 +21,8 @@ no-new-privileges from [the service baseline](CONTAINER_RUNTIME.md).
 | --- | --- | --- |
 | One USB device | `--device=/dev/bus/usb/001/002:/dev/bus/usb/001/002:rw` | Allowlisted libusb/URBDRC selection, matching host permissions and actual remote enumeration. Bus/address and node can change after reconnect; repeat explicit selection/mapping and unplug/replug acceptance. |
 | One DRI render node | `--device=/dev/dri/renderD128:/dev/dri/renderD128:rw` | An implemented backend that requires this node, host permissions and measured codec/resource acceptance. The current software OpenH264 profile needs no DRI mapping and has no accepted GPU capability. |
-| One serial port | `--device=/dev/ttyUSB0:/dev/ttyUSB0:rw` | Administrator allowlist mapping a logical COM name to the container path, host permissions, compiled Linux serial client and pseudo-TTY/device loopback acceptance. |
+| One serial port | `--device=/dev/ttyUSB0:/dev/ttyUSB0:rw` | Administrator allowlist mapping a logical COM name to the container path, host permissions, linked bridge serial backend with `hostPorts` and pseudo-TTY/device loopback acceptance. |
+| One parallel port | `--device=/dev/parport0:/dev/parport0:rw` | The host ppdev node, matching permissions and administrator allowlist binding a logical LPT alias. Linked Linux workers support canonical `/dev/parport0`..`/dev/parport15` admission with `hostParallel`; real ppdev/RDP loopback acceptance remains open. |
 | Host PC/SC daemon | `--mount=type=bind,source=/run/pcscd,target=/run/pcscd,readonly` | An existing dedicated daemon socket directory, compatible PC/SC client/backend, matching configured socket path and socket permissions. Reader selection, PIN flow and card/emulator integration remain required. The example directory is host-specific. |
 
 Use the host device/socket's numeric access group when supplementary group

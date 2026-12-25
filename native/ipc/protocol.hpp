@@ -60,7 +60,22 @@ enum class Kind : std::uint16_t {
   file_command = 48,
   file_result = 49,
   host_inventory = 50,
-  host_inventory_result = 51
+  host_inventory_result = 51,
+  printer_cache_event = 52, printer_cache_commit = 53, printer_cache_setup = 54,
+  printer_cache_setup_result = 55, printer_cache_fence = 56,
+  verified_peer = 57,
+  printer_cache_prepare = 58,
+  printer_cache_prepare_result = 59,
+  printer_cache_drain = 60,
+  printer_cache_drain_result = 61,
+  printer_resource_sample = 62,
+  printer_resource_snapshot = 63,
+  printer_spool_prepare = 64,
+  printer_job_ready = 65,
+  connect_with_port_audit = 66,
+  host_port_activity = 67,
+  connect_with_port_audit_v2 = 68,
+  host_port_activity_v2 = 69
 };
 constexpr std::size_t max_jpeg_bytes = 8 * 1024 * 1024;
 constexpr std::size_t frame_metadata_bytes = 24;

@@ -1,3 +1,4 @@
+import { closeOwnedBrowser } from '../fixtures/browser-close.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
@@ -346,7 +347,7 @@ for (const mode of ['bidirectional', 'server-to-browser', 'browser-to-server'])
       } finally {
         cleanupFrom = phase;
         phase = 'browser-close';
-        await browser?.close();
+        await closeOwnedBrowser(browser);
         phase = 'server-close';
         await server.close();
         worker.text.fill(0);

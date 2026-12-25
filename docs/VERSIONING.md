@@ -17,6 +17,36 @@ The accepted 0.7.0 upgrade predecessor is exactly **v0.6.0**. Unknown future
 minor seeds still refuse. Physical redirection, OS file clipboard and the
 remaining Stage 8/V1 requirements remain open.
 
+## Unreleased 0.8.0 release preparation
+
+Public stable remains **0.7.0**. The candidate `release/0.8.0` branch was
+created from shared baseline `9d6a003`; candidate scope, residual experimental
+Stage 8 paths, excluded features and required gates are tracked in
+[RELEASE_0_8_0.md](RELEASE_0_8_0.md). Iteration 505 freezes those claims and
+records CON-03 independent proxy profiles and CON-05 live authentication
+refusal as explicit 0.8.0 release limitations while leaving both V1 gates open;
+the inherited Stage 8 paths stay outside accepted claims under the documented
+experimental/private boundary. Iteration 506 aligns the ten manifests, CMake
+and both standalone production locks at **0.8.0** on the unpublished release
+branch, with the locks bound to exact locally built 0.8.0 npm/runtime archives
+from clean source commit `e3dc8df`; these are local prepublication candidates,
+not public artifacts. A 0.8.0 release explicitly uses the public **v0.7.0** as
+its standalone upgrade predecessor; Iteration 503 adds the seed and manifest
+controls while unassigned future minors (for example 0.9.0) still refuse. Do
+not tag or publish 0.8.0 until the scoped gates pass. Public 0.7.0 artifacts
+remain immutable.
+[Iteration 504](ITERATION_504.md), [Iteration 505](ITERATION_505.md),
+[Iteration 506](ITERATION_506.md), [Iteration 507](ITERATION_507.md),
+[Iteration 508](ITERATION_508.md), [Iteration 509](ITERATION_509.md).
+
+The unreleased printer-cache worker binding is being developed on
+`feature/host-printer-cache`. The worker binds its Linux CUPS and Windows
+Winspool adapters to the private cache setup path only after the RDP peer's TLS
+identity is verified; public printer selection, RDPDR print jobs and actual OS
+spooling remain unaccepted. Keep all product manifests and CMake at **0.7.0**
+until the feature's device, platform, resource and driver gates pass. Public
+0.7.0 artifacts remain immutable.
+
 ## Historical 0.6.0 delivery and 0.7.0 preparation
 
 The following preserves earlier checkpoints; current release status is above.

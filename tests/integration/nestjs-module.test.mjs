@@ -19,7 +19,7 @@ import {
   RdpBridgeService,
 } from '../../packages/nestjs/dist/index.js';
 import { fakeFactory, eventually } from '../fixtures/session-worker.mjs';
-import { createRdpTlsFixture } from '../fixtures/rdp-tls.mjs';
+import { createRdpTlsFixture, gitNativeOpenSsl } from '../fixtures/rdp-tls.mjs';
 import { listenBrowserLoopback } from '../fixtures/browser-port.mjs';
 
 const { WebSocket, WebSocketServer } = createRequire(
@@ -435,10 +435,10 @@ for (const type of ['express', 'fastify']) {
       const factory = fakeFactory();
       let app, socket, key;
       try {
+        const openssl =
+          process.platform === 'win32' ? await gitNativeOpenSsl() : 'openssl';
         execFileSync(
-          process.platform === 'win32'
-            ? 'C:\\Program Files\\Git\\usr\\bin\\openssl.exe'
-            : 'openssl',
+          openssl,
           [
             'req',
             '-x509',

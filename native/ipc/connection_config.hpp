@@ -2,12 +2,20 @@
 #include "../compat/span.hpp"
 #include "protocol.hpp"
 #include <string>
+#include <string_view>
 
 namespace bridge::ipc {
 inline constexpr std::size_t maximum_configure_bytes = 16384;
+inline constexpr std::size_t maximum_ports = 16;
+inline constexpr std::size_t maximum_port_name_bytes = 64;
+inline constexpr std::size_t maximum_port_path_bytes = 1024;
 struct ManagedDrive {
   std::string name, subdir;
   bool read_only = false;
+};
+struct HostPort {
+  std::string name, path, driver;
+  bool permissive = false;
 };
 constexpr bool valid_ip_settings(std::uint8_t mask, std::uint8_t prefer, std::uint8_t force) {
   return mask <= 3U && prefer <= 1U && (force == 0 || force == 4 || force == 6) &&
@@ -15,6 +23,12 @@ constexpr bool valid_ip_settings(std::uint8_t mask, std::uint8_t prefer, std::ui
 }
 struct ConnectionConfig {
   std::string host, username, domain;
+  std::string proxy_host;
+  std::string server_name;
+  std::uint16_t proxy_port = 0;
+  std::uint8_t proxy_type = 0;
+  bool proxy_auth = false;
+  std::uint8_t tls_security_level = 2;
   std::uint16_t port, width, height, color_depth;
   std::uint8_t security, certificate_policy, minimum_tls;
   std::uint32_t connect_ms, tcp_ack_ms;
@@ -33,8 +47,13 @@ struct ConnectionConfig {
   std::uint32_t clipboard_maximum = 0;
   std::uint8_t performance_mask = 0, performance_values = 0;
   std::uint8_t ip_mask = 0, prefer_ipv6 = 0, force_ip_version = 0;
+  bool free_rdp_log_configured = false;
+  std::uint8_t free_rdp_log_level = 6;
   std::vector<ManagedDrive> drives;
+  std::vector<HostPort> serial, parallel;
+  std::vector<std::string> free_rdp_log_filters;
 };
+bool valid_proxy_host(std::string_view host) noexcept;
 ConnectionConfig decode_connection_config(::bridge::compat::span<const std::uint8_t> bytes);
 void validate_secret(::bridge::compat::span<const std::uint8_t> bytes);
 void wipe(::bridge::compat::span<std::uint8_t> bytes) noexcept;

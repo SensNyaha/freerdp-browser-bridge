@@ -4,9 +4,14 @@ import {
   FileError,
   resolveManagedFilesPolicy,
   type ManagedFilesOptions,
+  type PrintDownload,
   type ManagedFilesPolicy,
 } from './managed-files.js';
 import type { NativeFileCommand } from './index.js';
+import type {
+  FreeRdpLogEntry,
+  SessionFreeRdpLogEntry,
+} from './free-rdp-log.js';
 import type { FileRecord } from '@freerdp-bridge/protocol';
 import { MicrophoneOwnership } from './microphone-ownership.js';
 import {
@@ -34,6 +39,33 @@ import {
 } from './session-audio.js';
 import type { AudioResetResult } from '@freerdp-bridge/protocol';
 import {
+  CertificateTrustError,
+  certificateTrustKey,
+  validTrustedFingerprint,
+  type CertificateTrustStore,
+  type CertificateTrustTarget,
+} from './certificate-trust.js';
+import { HostPrinterClientRegistry } from './host-printer-clients.js';
+import type { BoundPrinterCacheSession } from './printer-cache-io.js';
+import {
+  resolveHostPrintersPolicy,
+  resolveBrowserSpoolPolicy,
+  type BrowserSpoolOptions,
+  selectHostPrinters,
+  validateHostPrinterResourceDiagnostics,
+  type HostPrinterResourceDiagnostics,
+  type HostPrintersOptions,
+  type HostPrintersPolicy,
+} from './host-printers.js';
+import {
+  resolveHostSerialPolicy,
+  resolveHostParallelPolicy,
+  selectHostSerial,
+  selectHostParallel,
+  type HostSerialOptions,
+  type HostParallelOptions,
+} from './host-ports.js';
+import {
   validateCursorState,
   validateDisplayState,
   validInputText,
@@ -43,9 +75,11 @@ import {
   encodeMicrophoneState,
   validateMicrophoneStateProgress,
   validateClipboardState,
+  type PortActivity,
 } from '@freerdp-bridge/protocol';
 import {
   ConfigError,
+  HostPortPolicyError,
   validateSessionConfig,
   resolveVideoQuality,
   type VideoQuality,
@@ -150,6 +184,17 @@ const failures = {
     false,
   ],
   RDP_CERTIFICATE_REJECTED: [502, 'Remote certificate was rejected', false],
+  RDP_CERTIFICATE_CHANGED: [
+    502,
+    'Remote certificate differs from trusted fingerprint',
+    false,
+  ],
+  CERTIFICATE_TRUST_REFUSED: [
+    409,
+    'Certificate trust cannot be persisted',
+    false,
+  ],
+  CERTIFICATE_TRUST_FAILED: [500, 'Certificate trust storage failed', false],
   RDP_CONNECT_TIMEOUT: [504, 'Remote connection deadline exceeded', true],
   RDP_PROTOCOL_ERROR: [502, 'Remote protocol operation failed', false],
   RDP_CONNECT_CANCELLED: [502, 'Remote connection was cancelled', true],
@@ -241,6 +286,17 @@ export interface Principal {
   id: string;
 }
 export type SessionChannel = 'control' | 'media';
+/** Private notice supplied by a trusted native worker. */
+export type NativePrintJob = Readonly<{
+  sequence: number;
+  nativeId: bigint;
+  size: number;
+}>;
+export type PrintJob = Readonly<{ jobId: string; size: number }>;
+export interface HostPrinterCacheBinding {
+  readonly spool?: true;
+  attach(worker: object): BoundPrinterCacheSession;
+}
 /** Scalar server admission authority; never a physical capture/permission assertion. */
 export interface SessionMicrophoneSnapshot {
   state?: MicrophoneState;
@@ -257,6 +313,7 @@ export interface SessionSnapshot {
   state: SessionState;
   createdAt: number;
   updatedAt: number;
+  hostPrinterResources?: HostPrinterResourceDiagnostics;
   error?: BridgeFailure;
 }
 export interface SessionEvent {
@@ -267,12 +324,16 @@ export interface SessionEvent {
     | 'display.info'
     | 'display.resize'
     | 'touch.info'
-    | 'cursor.state';
+    | 'cursor.state'
+    | 'host-printer.resources'
+    | 'printer.job.ready';
+  printJob?: PrintJob;
   session: SessionSnapshot;
   certificate?: CertificatePrompt;
   cursor?: CursorState;
   display?: DisplayState;
   touch?: TouchState;
+  hostPrinterResources?: HostPrinterResourceDiagnostics;
   resizing?: boolean;
 }
 export interface DisplayResizeRequest {
@@ -284,11 +345,102 @@ export interface CertificateResponse {
   challenge: string;
   fingerprint: string;
   accept: boolean;
+  remember?: boolean;
+}
+type ReconnectPolicy = { maxAttempts: number; delayMs: number };
+type ReconnectState = {
+  config: SessionCreate;
+  password?: Buffer;
+  proxyUsername?: Buffer;
+  proxyPassword?: Buffer;
+  limits: Readonly<SessionWorkerLimits>;
+  maxAttempts: number;
+  delayMs: number;
+  attempts: number;
+  timer?: NodeJS.Timeout;
+  cancelDelay?: () => void;
+  retiring?: { worker: SessionWorker; promise: Promise<boolean> };
+  retiredWorker?: SessionWorker;
+  cancelled: boolean;
+};
+const freeRdpLogLevels = new Set<string>([
+  'FATAL',
+  'ERROR',
+  'WARN',
+  'INFO',
+  'DEBUG',
+  'TRACE',
+]);
+const reconnectableFailures = new Set<SessionErrorCode>([
+  'RDP_DISCONNECTED',
+  'RDP_CONNECT_FAILED',
+  'RDP_CONNECT_TIMEOUT',
+  'RDP_SERVER_TIMEOUT',
+  'RDP_SERVER_DISCONNECT',
+  'RDP_SERVER_FAILURE',
+  'WORKER_FAILED',
+  'WORKER_START_FAILED',
+  'WORKER_START_TIMEOUT',
+]);
+function resolveIdleSessionTimeout(
+  value: NonNullable<SessionCreate['timeouts']>['idleSessionMs'],
+): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Number.isInteger(value) || value < 1000 || value > 86_400_000)
+    throw new ConfigError();
+  return value;
+}
+function resolveReconnectPolicy(
+  value: SessionCreate['reconnect'],
+): ReconnectPolicy | undefined {
+  if (!value || value.enabled !== true) return undefined;
+  const maxAttempts = value.maxAttempts ?? 3;
+  const delayMs = value.delayMs ?? 1000;
+  if (
+    !Number.isInteger(maxAttempts) ||
+    maxAttempts < 0 ||
+    maxAttempts > 10 ||
+    !Number.isInteger(delayMs) ||
+    delayMs < 0 ||
+    delayMs > 60000
+  )
+    throw new ConfigError();
+  return { maxAttempts, delayMs };
+}
+function reconnectHasStatefulChannels(config: SessionCreate): boolean {
+  const redirection = config.redirection;
+  return Boolean(
+    redirection?.drives?.length ||
+      redirection?.thinclientDrives?.length ||
+      redirection?.printers?.length ||
+      redirection?.smartcards?.length ||
+      redirection?.serial?.length ||
+      redirection?.parallel?.length ||
+      redirection?.usb?.length ||
+      redirection?.camera?.enabled ||
+      redirection?.webauthn?.enabled ||
+      config.remoteApp?.enabled ||
+      (config.clipboard && config.clipboard.mode !== 'off') ||
+      (config.media?.audioOutput && config.media.audioOutput !== 'off') ||
+      (config.media?.microphone && config.media.microphone !== 'off'),
+  );
 }
 /** Trusted backend boundary. Stage 3 supplies native config/state IPC; tests use explicit fakes. */
 export interface SessionWorker {
   /** Exclusive session-manager use when a host file reservation is supplied. */
   fileCommand?(command: NativeFileCommand): Promise<FileRecord>;
+  /** Installs the private printer-cache owner before the worker starts. */
+  bindHostPrinterCache?(binding: HostPrinterCacheBinding): void;
+  bindHostPorts?(binding: {
+    serial: readonly import('./host-ports.js').SelectedHostSerial[];
+    parallel: readonly import('./host-ports.js').SelectedHostParallel[];
+    activity?: (summary: {
+      serial: PortActivity;
+      parallel: PortActivity;
+    }) => void;
+  }): void;
+  /** True when the backend refuses expired/not-yet-valid certificates before prompting. */
+  readonly certificateValidity?: boolean;
   start(config: SessionCreate, signal: AbortSignal): Promise<void>;
   close(): Promise<void>;
   /** A returned promise resolves after forced termination/resource retirement. */
@@ -299,6 +451,11 @@ export interface SessionWorker {
   onCursor?(listener: (cursor: CursorState) => void): () => void;
   onDisplay?(listener: (display: DisplayState) => void): () => void;
   onTouch?(listener: (touch: TouchState) => void): () => void;
+  onPrinterJob?(listener: (job: NativePrintJob) => void): () => void;
+  onHostPrinterResources?(
+    listener: (diagnostics: HostPrinterResourceDiagnostics) => void,
+  ): () => void;
+  onFreeRdpLog?(listener: (entry: FreeRdpLogEntry) => void): () => void;
   onAudio?(listener: (event: SessionAudioEvent) => void): () => void;
   resetAudio?(expectedEpoch: bigint): Promise<AudioResetResult>;
   onMicrophone?(listener: (state: MicrophoneState) => void): () => void;
@@ -322,9 +479,44 @@ export interface SessionWorker {
   supportsCodec?(codec: MediaCodec): boolean | undefined;
   sendInput?(event: InputEvent): Promise<void>;
 }
+export interface HostPortPolicyAuditEvent {
+  readonly type: 'host-port.policy';
+  readonly device: 'serial' | 'parallel';
+  readonly outcome: 'allow' | 'deny';
+}
+
+export interface HostPortActivityAuditEvent extends PortActivity {
+  readonly type: 'host-port.activity';
+  readonly device: 'serial' | 'parallel';
+}
+
+export interface HostPortActivityUnavailableAuditEvent {
+  readonly type: 'host-port.activity-unavailable';
+  readonly device: 'serial' | 'parallel';
+}
+
+export type HostPortAuditEvent =
+  | HostPortPolicyAuditEvent
+  | HostPortActivityAuditEvent
+  | HostPortActivityUnavailableAuditEvent;
+
 export interface SessionManagerOptions {
   /** Trusted host opt-in; session/browser input cannot enlarge these limits. */
   files?: ManagedFilesOptions;
+  /** Trusted bridge-host queue bindings; names in session requests only select these. */
+  hostPrinters?: HostPrintersOptions;
+  /** Trusted bridge-host serial port bindings; session requests select aliases only. */
+  hostSerial?: HostSerialOptions;
+  /** Trusted bridge-host parallel port bindings; session requests select aliases only. */
+  hostParallel?: HostParallelOptions;
+  /** Trusted host sink for port policy decisions and worker activity totals. */
+  hostPortAudit?: (event: HostPortAuditEvent) => void | Promise<void>;
+  /** Trusted host sink for bounded native-redacted worker logs tagged by session ID. */
+  onFreeRdpLog?: (entry: SessionFreeRdpLogEntry) => void;
+  /** One explicitly configured virtual printer. No host queue is opened. */
+  browserSpool?: BrowserSpoolOptions;
+  /** Trusted host opt-in for explicit certificate persistence/removal. */
+  certificateTrust?: CertificateTrustStore;
   workerFactory?: (limits: Readonly<SessionWorkerLimits>) => SessionWorker;
   maxSessions?: number;
   maxPerPrincipal?: number;
@@ -349,6 +541,9 @@ export interface SessionWorkerLimits {
 }
 type Token = { channel: SessionChannel; expiresAt: number };
 type Entry = {
+  hostPrintersEnabled?: true;
+  printJobs?: Map<string, NativePrintJob>;
+  printDownload?: PrintDownload;
   files?: ManagedFiles;
   clipboardPolicy?: {
     toServer: boolean;
@@ -392,6 +587,13 @@ type Entry = {
   resize?: symbol;
   cursor?: CursorState;
   certificate?: CertificatePrompt;
+  trustKey?: string;
+  certificateBusy?: boolean;
+  certificateLookup?: symbol;
+  reconnect?: ReconnectState;
+  idleSessionMs?: number;
+  idleTimer?: NodeJS.Timeout;
+  workerEpoch: number;
   owner: string;
   snapshot: SessionSnapshot;
   worker: SessionWorker;
@@ -404,6 +606,7 @@ type Entry = {
   inputTail: Promise<void>;
   inputPending: number;
   cleanup?: Promise<void>;
+  finishHostPortAudit?: () => void;
 };
 function clipboardSnapshot(
   entry: Entry,
@@ -445,6 +648,7 @@ const transitions: Record<SessionState, readonly SessionState[]> = {
     'connecting',
     'awaiting-user',
     'connected',
+    'reconnecting',
     'closing',
     'closed',
     'failed',
@@ -457,7 +661,14 @@ const transitions: Record<SessionState, readonly SessionState[]> = {
     'closed',
     'failed',
   ],
-  'awaiting-user': ['connecting', 'connected', 'closing', 'closed', 'failed'],
+  'awaiting-user': [
+    'connecting',
+    'connected',
+    'reconnecting',
+    'closing',
+    'closed',
+    'failed',
+  ],
   connected: ['awaiting-user', 'reconnecting', 'closing', 'closed', 'failed'],
   reconnecting: [
     'connecting',
@@ -481,10 +692,35 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
   private readonly ownedWorkers = new WeakSet<SessionWorker>();
   private readonly rates = new Map<string, { count: number; until: number }>();
   private readonly options: Required<
-    Omit<SessionManagerOptions, 'workerFactory' | 'files'>
+    Omit<
+      SessionManagerOptions,
+      | 'workerFactory'
+      | 'files'
+      | 'hostPrinters'
+      | 'hostSerial'
+      | 'hostParallel'
+      | 'hostPortAudit'
+      | 'onFreeRdpLog'
+      | 'browserSpool'
+      | 'certificateTrust'
+    >
   >;
   private readonly factory: SessionManagerOptions['workerFactory'];
+  private readonly hostPortAudit: SessionManagerOptions['hostPortAudit'];
+  private readonly freeRdpLog: SessionManagerOptions['onFreeRdpLog'];
+  private readonly certificateTrust: CertificateTrustStore | undefined;
   private readonly filesPolicy: ManagedFilesPolicy | undefined;
+  private readonly spoolPolicy?: HostPrintersPolicy;
+  private readonly spoolClients?: HostPrinterClientRegistry;
+  private readonly spoolFiles?: ManagedFilesPolicy;
+  private readonly hostPrinterPolicy: HostPrintersPolicy | undefined;
+  private readonly hostPrinterClients: HostPrinterClientRegistry | undefined;
+  private readonly hostSerialPolicy:
+    | readonly import('@freerdp-bridge/protocol').HostSerialDescriptor[]
+    | undefined;
+  private readonly hostParallelPolicy:
+    | readonly import('@freerdp-bridge/protocol').HostParallelDescriptor[]
+    | undefined;
   private readonly sweep: NodeJS.Timeout;
   private stopping = false;
   private shutdownPromise: Promise<void> | undefined;
@@ -493,10 +729,58 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
   constructor(options: SessionManagerOptions = {}) {
     super();
     this.factory = options.workerFactory;
+    this.hostPortAudit = options.hostPortAudit;
+    if (
+      this.hostPortAudit !== undefined &&
+      typeof this.hostPortAudit !== 'function'
+    )
+      throw new TypeError('Invalid host port audit sink');
+    this.freeRdpLog = options.onFreeRdpLog;
+    if (this.freeRdpLog !== undefined && typeof this.freeRdpLog !== 'function')
+      throw new TypeError('Invalid FreeRDP log sink');
+    const trust = options.certificateTrust;
+    if (
+      trust !== undefined &&
+      (!trust ||
+        typeof trust !== 'object' ||
+        Array.isArray(trust) ||
+        typeof trust.read !== 'function' ||
+        typeof trust.remember !== 'function' ||
+        typeof trust.forget !== 'function')
+    )
+      throw new TypeError('Invalid certificate trust store');
+    this.certificateTrust = trust;
     this.filesPolicy =
       options.files === undefined
         ? undefined
         : resolveManagedFilesPolicy(options.files);
+    if (options.browserSpool !== undefined) {
+      this.spoolPolicy = resolveBrowserSpoolPolicy(options.browserSpool);
+      this.spoolClients = new HostPrinterClientRegistry(this.spoolPolicy);
+      this.spoolFiles =
+        this.filesPolicy ??
+        resolveManagedFilesPolicy({
+          maxTotalBytes: this.spoolPolicy.maxTotalBytes,
+          maxFileBytes: this.spoolPolicy.maxJobBytes,
+          maxEntries: 64,
+        });
+    }
+    this.hostPrinterPolicy =
+      options.hostPrinters === undefined
+        ? undefined
+        : resolveHostPrintersPolicy(options.hostPrinters);
+    this.hostPrinterClients =
+      options.hostPrinters === undefined
+        ? undefined
+        : new HostPrinterClientRegistry(options.hostPrinters);
+    this.hostSerialPolicy =
+      options.hostSerial === undefined
+        ? undefined
+        : resolveHostSerialPolicy(options.hostSerial);
+    this.hostParallelPolicy =
+      options.hostParallel === undefined
+        ? undefined
+        : resolveHostParallelPolicy(options.hostParallel);
     this.options = {
       maxSessions: options.maxSessions ?? 32,
       maxPerPrincipal: options.maxPerPrincipal ?? 4,
@@ -536,6 +820,49 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
     this.sweep.unref();
   }
 
+  async trustedFingerprint(
+    target: CertificateTrustTarget,
+  ): Promise<string | undefined> {
+    let key: string;
+    try {
+      key = certificateTrustKey(target);
+    } catch (error) {
+      if (error instanceof CertificateTrustError)
+        throw new SessionError('INVALID_SESSION_CONFIG');
+      throw error;
+    }
+    if (!this.certificateTrust) return undefined;
+    try {
+      const stored = await this.certificateTrust.read(key);
+      if (stored === undefined) return undefined;
+      if (!validTrustedFingerprint(stored))
+        throw new SessionError('CERTIFICATE_TRUST_FAILED');
+      return stored;
+    } catch (error) {
+      if (error instanceof SessionError) throw error;
+      throw new SessionError('CERTIFICATE_TRUST_FAILED');
+    }
+  }
+  async forgetTrustedFingerprint(
+    target: CertificateTrustTarget,
+  ): Promise<boolean> {
+    let key: string;
+    try {
+      key = certificateTrustKey(target);
+    } catch (error) {
+      if (error instanceof CertificateTrustError)
+        throw new SessionError('INVALID_SESSION_CONFIG');
+      throw error;
+    }
+    if (!this.certificateTrust) return false;
+    try {
+      const removed = await this.certificateTrust.forget(key);
+      return typeof removed === 'boolean' ? removed : true;
+    } catch {
+      throw new SessionError('CERTIFICATE_TRUST_FAILED');
+    }
+  }
+
   private owner(principal: Principal): string {
     if (
       !principal ||
@@ -567,6 +894,23 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       this.rates.set(key, { count: 1, until: now + this.options.rateWindowMs });
   }
 
+  private auditPortPolicy(
+    device: HostPortPolicyAuditEvent['device'],
+    outcome: HostPortPolicyAuditEvent['outcome'],
+  ): void {
+    this.auditPort({ type: 'host-port.policy', device, outcome });
+  }
+
+  private auditPort(event: HostPortAuditEvent): void {
+    if (!this.hostPortAudit) return;
+    try {
+      const result = this.hostPortAudit(Object.freeze(event));
+      if (result) void Promise.resolve(result).catch(() => {});
+    } catch {
+      // A host sink failure cannot change the policy result or expose its error.
+    }
+  }
+
   create(
     value: unknown,
     principal: Principal,
@@ -579,7 +923,97 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
         throw new SessionError('AUTH_REQUIRED');
       this.rate('principal:' + owner);
       this.rate('ip:' + remoteAddress);
-      const config = validateSessionConfig(value);
+      const config = validateSessionConfig(
+        value,
+        this.hostPrinterPolicy ||
+          this.hostSerialPolicy ||
+          this.hostParallelPolicy
+          ? {
+              ...(this.hostPrinterPolicy
+                ? {
+                    hostPrinterNames: this.hostPrinterPolicy.allow.map(
+                      (binding) => binding.name,
+                    ),
+                  }
+                : {}),
+              ...(this.hostSerialPolicy
+                ? {
+                    hostSerialNames: this.hostSerialPolicy.map(
+                      (binding) => binding.name,
+                    ),
+                  }
+                : {}),
+              ...(this.hostParallelPolicy
+                ? {
+                    hostParallelNames: this.hostParallelPolicy.map(
+                      (binding) => binding.name,
+                    ),
+                  }
+                : {}),
+            }
+          : undefined,
+      );
+      const reconnectPolicy = resolveReconnectPolicy(config.reconnect);
+      delete config.reconnect;
+      const idleSessionMs = resolveIdleSessionTimeout(
+        config.timeouts?.idleSessionMs,
+      );
+      if (config.timeouts) {
+        delete config.timeouts.idleSessionMs;
+        if (Object.keys(config.timeouts).length === 0) delete config.timeouts;
+      }
+      if (config.redirection?.serial?.length)
+        this.auditPortPolicy('serial', 'allow');
+      if (config.redirection?.parallel?.length)
+        this.auditPortPolicy('parallel', 'allow');
+      const printers = config.redirection?.printers;
+      const spool = printers?.find((item) => item.mode === 'spool');
+      if (
+        spool &&
+        (!this.spoolPolicy ||
+          printers?.length !== 1 ||
+          (!this.filesPolicy &&
+            (config.redirection?.drives?.length ||
+              config.redirection?.thinclientDrives?.length)))
+      )
+        throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+      const filesPolicy = spool ? this.spoolFiles : this.filesPolicy;
+      // Reuse only the validated private descriptor encoding. Backend selection
+      // travels separately in the prepare command, never in the queue name.
+      const printerSelection =
+        spool && this.spoolPolicy
+          ? selectHostPrinters(
+              {
+                ...config,
+                redirection: {
+                  printers: [
+                    {
+                      ...spool,
+                      mode: 'host',
+                      name: spool.name ?? this.spoolPolicy.allow[0]!.name,
+                    },
+                  ],
+                },
+              },
+              this.spoolPolicy,
+            )
+          : selectHostPrinters(config, this.hostPrinterPolicy);
+      const serialSelection = selectHostSerial(config, this.hostSerialPolicy);
+      const parallelSelection = selectHostParallel(
+        config,
+        this.hostParallelPolicy,
+      );
+      if (
+        reconnectPolicy &&
+        (config.gateway !== undefined ||
+          filesPolicy !== undefined ||
+          spool !== undefined ||
+          printerSelection !== undefined ||
+          Boolean(serialSelection?.length) ||
+          Boolean(parallelSelection?.length) ||
+          reconnectHasStatefulChannels(config))
+      )
+        throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
       if (!this.factory) throw new SessionError('RDP_NOT_IMPLEMENTED');
       this.prune();
       const active = [...this.entries.values()].filter(
@@ -592,30 +1026,179 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       )
         throw new SessionError('SESSION_LIMIT');
       const now = this.options.now();
-      const worker = this.factory(
-        Object.freeze({
-          ...(this.filesPolicy ? { files: this.filesPolicy } : {}),
-          ...(config.clipboard && config.clipboard.mode !== 'off'
-            ? {
-                clipboardItemBytes: config.clipboard.maxItemBytes ?? 1048576,
-                ...(config.clipboard.html
-                  ? { clipboardHtml: true as const }
-                  : {}),
-                ...(config.clipboard.images
-                  ? { clipboardImage: true as const }
-                  : {}),
-              }
-            : {}),
-        }),
-      );
+      const limits = Object.freeze({
+        ...(filesPolicy ? { files: filesPolicy } : {}),
+        ...(config.clipboard && config.clipboard.mode !== 'off'
+          ? {
+              clipboardItemBytes: config.clipboard.maxItemBytes ?? 1048576,
+              ...(config.clipboard.html
+                ? { clipboardHtml: true as const }
+                : {}),
+              ...(config.clipboard.images
+                ? { clipboardImage: true as const }
+                : {}),
+            }
+          : {}),
+      });
+      const worker = this.factory(limits);
       if (
         !worker ||
         typeof worker !== 'object' ||
         this.ownedWorkers.has(worker)
       )
         throw new SessionError('WORKER_START_FAILED');
+      if (printerSelection) {
+        const registry = spool ? this.spoolClients : this.hostPrinterClients;
+        if (
+          !registry ||
+          typeof worker.bindHostPrinterCache !== 'function' ||
+          (spool
+            ? typeof worker.onPrinterJob !== 'function' ||
+              typeof worker.fileCommand !== 'function'
+            : typeof worker.onHostPrinterResources !== 'function')
+        ) {
+          try {
+            const result = worker.terminate();
+            if (result && typeof result.then === 'function')
+              void Promise.resolve(result).catch(() => {});
+          } catch {
+            /* A never-started worker has no session authority to retain. */
+          }
+          throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+        }
+        const binding: HostPrinterCacheBinding = Object.freeze({
+          ...(spool ? { spool: true as const } : {}),
+          attach: (ownedWorker: object) => {
+            const client = registry.forWorker(owner, ownedWorker);
+            return registry.attach(
+              client,
+              owner,
+              ownedWorker,
+              printerSelection,
+            );
+          },
+        });
+        try {
+          worker.bindHostPrinterCache(binding);
+        } catch {
+          try {
+            const result = worker.terminate();
+            if (result && typeof result.then === 'function')
+              void Promise.resolve(result).catch(() => {});
+          } catch {
+            /* Preserve the fixed refusal if an unstarted backend also faults. */
+          }
+          throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+        }
+      }
+      let finishHostPortAudit: (() => void) | undefined;
+      if (serialSelection?.length || parallelSelection?.length) {
+        if (typeof worker.bindHostPorts !== 'function') {
+          try {
+            const result = worker.terminate();
+            if (result && typeof result.then === 'function')
+              void Promise.resolve(result).catch(() => {});
+          } catch {
+            /* A never-started worker has no session authority to retain. */
+          }
+          throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+        }
+        const pendingAudit = new Set<'serial' | 'parallel'>();
+        if (this.hostPortAudit) {
+          if (serialSelection?.length) pendingAudit.add('serial');
+          if (parallelSelection?.length) pendingAudit.add('parallel');
+          finishHostPortAudit = () => {
+            for (const device of [...pendingAudit]) {
+              if (pendingAudit.delete(device))
+                this.auditPort({
+                  type: 'host-port.activity-unavailable',
+                  device,
+                });
+            }
+          };
+        }
+        const binding = Object.freeze({
+          serial: serialSelection ?? Object.freeze([]),
+          parallel: parallelSelection ?? Object.freeze([]),
+          ...(this.hostPortAudit
+            ? {
+                activity: (summary: {
+                  serial: PortActivity;
+                  parallel: PortActivity;
+                }) => {
+                  for (const device of [...pendingAudit]) {
+                    if (!pendingAudit.has(device)) continue;
+                    const counters = summary?.[device];
+                    if (!counters) continue;
+                    const {
+                      opened,
+                      used,
+                      closed,
+                      retiredOnIoError,
+                      cancelledIo,
+                    } = counters;
+                    if (
+                      ![opened, used, closed, retiredOnIoError].every(
+                        (n) => Number.isInteger(n) && n >= 0 && n <= 0xffffffff,
+                      ) ||
+                      opened !== closed ||
+                      used > opened ||
+                      retiredOnIoError > opened ||
+                      (cancelledIo !== undefined &&
+                        (!Number.isInteger(cancelledIo) ||
+                          cancelledIo < 0 ||
+                          cancelledIo > retiredOnIoError))
+                    )
+                      continue;
+                    pendingAudit.delete(device);
+                    this.auditPort({
+                      type: 'host-port.activity',
+                      device,
+                      opened,
+                      used,
+                      closed,
+                      retiredOnIoError,
+                      ...(cancelledIo === undefined ? {} : { cancelledIo }),
+                    });
+                  }
+                },
+              }
+            : {}),
+        });
+        try {
+          worker.bindHostPorts(binding);
+        } catch {
+          try {
+            const result = worker.terminate();
+            if (result && typeof result.then === 'function')
+              void Promise.resolve(result).catch(() => {});
+          } catch {
+            /* Preserve the fixed refusal if an unstarted backend also faults. */
+          }
+          throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+        }
+      }
       this.ownedWorkers.add(worker);
+      const trustKey = this.certificateTrust
+        ? certificateTrustKey({
+            host: config.target.host,
+            ...(config.target.port === undefined
+              ? {}
+              : { port: config.target.port }),
+            ...(config.target.serverName === undefined
+              ? {}
+              : { serverName: config.target.serverName }),
+          })
+        : undefined;
+      const reconnect = reconnectPolicy
+        ? this.createReconnectState(config, reconnectPolicy, limits)
+        : undefined;
       const entry: Entry = {
+        ...(spool
+          ? { printJobs: new Map<string, NativePrintJob>() }
+          : printerSelection
+            ? { hostPrintersEnabled: true as const }
+            : {}),
         ...(config.clipboard && config.clipboard.mode !== 'off'
           ? {
               clipboardPolicy: {
@@ -646,6 +1229,11 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
           : {}),
         owner,
         worker,
+        workerEpoch: 1,
+        ...(reconnect ? { reconnect } : {}),
+        ...(idleSessionMs === undefined ? {} : { idleSessionMs }),
+        ...(finishHostPortAudit ? { finishHostPortAudit } : {}),
+        ...(trustKey ? { trustKey } : {}),
         abort: new AbortController(),
         unsubscribers: [],
         snapshot: {
@@ -662,12 +1250,13 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       };
       this.entries.set(entry.snapshot.sessionId, entry);
       this.totals.created++;
+      const initialEpoch = entry.workerEpoch;
       try {
-        if (this.filesPolicy) {
+        if (filesPolicy) {
           if (!worker.fileCommand)
             throw new SessionError('FILES_NOT_IMPLEMENTED');
           entry.files = new ManagedFiles(
-            this.filesPolicy,
+            filesPolicy,
             (command) => worker.fileCommand!(command),
             () => {
               if (
@@ -678,19 +1267,108 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
                 throw new FileError('FILES_NOT_CONNECTED');
             },
             () => this.fail(entry, 'FILE_FAILED'),
+            spool
+              ? (download) => {
+                  entry.printDownload = download;
+                }
+              : undefined,
           );
         }
         entry.unsubscribers.push(
-          worker.onState((state) => this.workerState(entry, state)),
+          worker.onState((state) => {
+            if (entry.workerEpoch !== initialEpoch) return;
+            this.workerState(entry, state);
+          }),
         );
         entry.unsubscribers.push(
-          worker.onFailure((code) =>
-            this.fail(
-              entry,
-              code && Object.hasOwn(failures, code) ? code : 'WORKER_FAILED',
-            ),
-          ),
+          worker.onFailure((code) => {
+            if (entry.workerEpoch !== initialEpoch) return;
+            this.handleWorkerFailure(entry, code);
+          }),
         );
+        this.bindFreeRdpLog(entry, worker, initialEpoch);
+        if (spool && worker.onPrinterJob && printerSelection && filesPolicy) {
+          let total = 0;
+          const jobs = entry.printJobs!;
+          entry.unsubscribers.push(
+            worker.onPrinterJob((job) => {
+              if (entry.released || entry.abort.signal.aborted) return;
+              try {
+                const { sequence, nativeId, size } = job;
+                if (
+                  entry.snapshot.state !== 'connected' ||
+                  sequence !== jobs.size + 1 ||
+                  sequence > Math.min(64, filesPolicy.maxEntries) ||
+                  typeof nativeId !== 'bigint' ||
+                  nativeId <= 0n ||
+                  nativeId > 0xffffffffffffffffn ||
+                  !Number.isSafeInteger(size) ||
+                  size < 0 ||
+                  size >
+                    Math.min(
+                      printerSelection.maxJobBytes,
+                      filesPolicy.maxFileBytes,
+                    ) ||
+                  size >
+                    Math.min(
+                      printerSelection.maxTotalBytes,
+                      filesPolicy.maxTotalBytes,
+                    ) -
+                      total ||
+                  [...jobs.values()].some(
+                    (other) => other.nativeId === nativeId,
+                  )
+                )
+                  throw new Error('Invalid printer completion');
+                const jobId = randomBytes(16).toString('hex');
+                if (jobs.has(jobId)) throw new Error('Duplicate print locator');
+                jobs.set(jobId, { sequence, nativeId, size });
+                total += size;
+                this.emit('event', {
+                  type: 'printer.job.ready',
+                  session: structuredClone(entry.snapshot),
+                  printJob: { jobId, size },
+                } satisfies SessionEvent);
+              } catch {
+                this.fail(entry, 'WORKER_INVALID_STATE');
+              }
+            }),
+          );
+        }
+        if (entry.hostPrintersEnabled && worker.onHostPrinterResources)
+          entry.unsubscribers.push(
+            worker.onHostPrinterResources((value) => {
+              if (
+                entry.released ||
+                terminal(entry.snapshot.state) ||
+                entry.snapshot.state === 'closing'
+              )
+                return;
+              try {
+                validateHostPrinterResourceDiagnostics(value);
+                const previous = entry.snapshot.hostPrinterResources;
+                if (
+                  previous &&
+                  (value.chargedBytes < previous.chargedBytes ||
+                    (previous.started && !value.started) ||
+                    (previous.retired && !value.retired) ||
+                    (previous.joined && !value.joined) ||
+                    (previous.forced && !value.forced))
+                )
+                  throw new Error('Host printer resource state regressed');
+                const diagnostics = structuredClone(value);
+                entry.snapshot.hostPrinterResources = diagnostics;
+                entry.snapshot.updatedAt = this.options.now();
+                this.emit('event', {
+                  type: 'host-printer.resources',
+                  session: structuredClone(entry.snapshot),
+                  hostPrinterResources: diagnostics,
+                });
+              } catch {
+                this.fail(entry, 'WORKER_INVALID_STATE');
+              }
+            }),
+          );
         if (worker.onCertificate)
           entry.unsubscribers.push(
             worker.onCertificate((prompt) => {
@@ -702,17 +1380,23 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
                 return;
               if (
                 entry.snapshot.state !== 'awaiting-user' ||
-                entry.certificate
+                entry.certificate ||
+                entry.certificateLookup
               ) {
                 this.fail(entry, 'WORKER_INVALID_STATE');
                 return;
               }
-              entry.certificate = structuredClone(prompt);
-              this.emit('event', {
-                type: 'certificate.prompt',
-                session: structuredClone(entry.snapshot),
-                certificate: structuredClone(prompt),
-              });
+              if (
+                this.certificateTrust &&
+                entry.trustKey &&
+                entry.worker.certificateValidity === true
+              ) {
+                const lookup = Symbol('certificate-trust-lookup');
+                entry.certificateLookup = lookup;
+                void this.resolveTrustedCertificate(entry, prompt, lookup);
+                return;
+              }
+              this.promptCertificate(entry, prompt);
             }),
           );
         if (worker.onCursor)
@@ -1094,6 +1778,8 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       return structuredClone(entry.snapshot);
     } catch (error) {
       this.totals.rejected++;
+      if (error instanceof HostPortPolicyError)
+        this.auditPortPolicy(error.device, 'deny');
       throw publicSessionError(error);
     }
   }
@@ -1103,7 +1789,12 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       process.hrtime.bigint() >= entry.startupExpiresNs
     );
   }
-  private async start(entry: Entry, config: SessionCreate): Promise<void> {
+  private async start(
+    entry: Entry,
+    config: SessionCreate,
+    propagate = false,
+  ): Promise<void> {
+    const epoch = entry.workerEpoch;
     let timer: NodeJS.Timeout | undefined;
     let aborted: (() => void) | undefined;
     entry.startupExpiresNs =
@@ -1136,11 +1827,17 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       if (this.startupExpired(entry))
         throw new SessionError('WORKER_START_TIMEOUT');
     } catch (error) {
-      if (!terminal(entry.snapshot.state) && entry.snapshot.state !== 'closing')
-        this.fail(
-          entry,
-          error instanceof SessionError ? error.code : 'WORKER_START_FAILED',
-        );
+      if (entry.workerEpoch !== epoch) return;
+      const code =
+        error instanceof SessionError ? error.code : 'WORKER_START_FAILED';
+      if (propagate) throw new SessionError(code);
+      if (
+        !terminal(entry.snapshot.state) &&
+        entry.snapshot.state !== 'closing'
+      ) {
+        if (this.reconnectable(entry, code)) this.beginReconnect(entry);
+        else this.fail(entry, code);
+      }
     } finally {
       if (timer) clearTimeout(timer);
       if (aborted) entry.abort.signal.removeEventListener('abort', aborted);
@@ -1152,7 +1849,10 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
         delete config.gateway.password;
         delete config.gateway.accessToken;
       }
-      if (config.proxy) delete config.proxy.password;
+      if (config.proxy) {
+        delete config.proxy.username;
+        delete config.proxy.password;
+      }
     }
   }
   private workerState(entry: Entry, state: SessionState): void {
@@ -1167,7 +1867,9 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       return;
     }
     if (state === 'failed') {
-      this.fail(entry, 'WORKER_FAILED');
+      if (this.reconnectable(entry, 'WORKER_FAILED'))
+        this.beginReconnect(entry);
+      else this.fail(entry, 'WORKER_FAILED');
       return;
     }
     if (state === entry.snapshot.state) return;
@@ -1179,7 +1881,11 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       this.fail(entry, 'CLIPBOARD_FAILED');
       return;
     }
-    if (state !== 'awaiting-user') delete entry.certificate;
+    if (state !== 'awaiting-user') {
+      delete entry.certificate;
+      delete entry.certificateLookup;
+      delete entry.certificateBusy;
+    }
     if (
       !Object.hasOwn(transitions, state) ||
       !transitions[entry.snapshot.state].includes(state)
@@ -1197,12 +1903,667 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       type: 'session.state',
       session: structuredClone(entry.snapshot),
     });
+    if (state === 'connected') this.scheduleIdleTimeout(entry);
+    else this.cancelIdleTimeout(entry);
+  }
+  private cancelIdleTimeout(entry: Entry): void {
+    if (!entry.idleTimer) return;
+    clearTimeout(entry.idleTimer);
+    delete entry.idleTimer;
+  }
+  private scheduleIdleTimeout(entry: Entry): void {
+    this.cancelIdleTimeout(entry);
+    const idleSessionMs = entry.idleSessionMs;
+    if (
+      idleSessionMs === undefined ||
+      this.stopping ||
+      entry.released ||
+      entry.snapshot.state !== 'connected' ||
+      entry.attachments.size !== 0
+    )
+      return;
+    const timer = setTimeout(() => {
+      if (entry.idleTimer !== timer) return;
+      delete entry.idleTimer;
+      if (
+        this.stopping ||
+        entry.released ||
+        terminal(entry.snapshot.state) ||
+        entry.snapshot.state !== 'connected' ||
+        entry.attachments.size !== 0
+      )
+        return;
+      this.transition(entry, 'closing');
+      void this.cleanup(entry);
+    }, idleSessionMs);
+    timer.unref();
+    entry.idleTimer = timer;
+  }
+  private promptCertificate(entry: Entry, prompt: CertificatePrompt): void {
+    if (
+      entry.released ||
+      terminal(entry.snapshot.state) ||
+      entry.snapshot.state === 'closing'
+    )
+      return;
+    if (entry.snapshot.state !== 'awaiting-user' || entry.certificate) {
+      this.fail(entry, 'WORKER_INVALID_STATE');
+      return;
+    }
+    entry.certificate = structuredClone(prompt);
+    this.emit('event', {
+      type: 'certificate.prompt',
+      session: structuredClone(entry.snapshot),
+      certificate: structuredClone(prompt),
+    });
+  }
+  private async resolveTrustedCertificate(
+    entry: Entry,
+    prompt: CertificatePrompt,
+    lookup: symbol,
+  ): Promise<void> {
+    const epoch = entry.workerEpoch;
+    const active = () =>
+      !entry.released &&
+      !terminal(entry.snapshot.state) &&
+      entry.snapshot.state === 'awaiting-user' &&
+      entry.certificateLookup === lookup &&
+      entry.workerEpoch === epoch &&
+      !entry.certificateBusy;
+    try {
+      const store = this.certificateTrust;
+      const key = entry.trustKey;
+      if (!store || !key) {
+        if (active()) {
+          delete entry.certificateLookup;
+          this.promptCertificate(entry, prompt);
+        }
+        return;
+      }
+      let stored: string | undefined;
+      try {
+        stored = await store.read(key);
+      } catch {
+        if (active()) {
+          delete entry.certificateLookup;
+          this.fail(entry, 'CERTIFICATE_TRUST_FAILED');
+        }
+        return;
+      }
+      if (!active()) return;
+      delete entry.certificateLookup;
+      if (stored !== undefined) {
+        if (!validTrustedFingerprint(stored)) {
+          this.fail(entry, 'CERTIFICATE_TRUST_FAILED');
+          return;
+        }
+        if (stored !== prompt.fingerprint) {
+          this.fail(entry, 'RDP_CERTIFICATE_CHANGED');
+          return;
+        }
+        if (prompt.hostnameMismatch) {
+          this.fail(entry, 'RDP_CERTIFICATE_REJECTED');
+          return;
+        }
+        try {
+          if (entry.workerEpoch !== epoch || !entry.worker.decideCertificate)
+            throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+          await entry.worker.decideCertificate(prompt, true);
+        } catch {
+          if (
+            entry.workerEpoch === epoch &&
+            !entry.released &&
+            !terminal(entry.snapshot.state) &&
+            entry.snapshot.state !== 'closing'
+          )
+            this.fail(entry, 'CERTIFICATE_PROMPT_STALE');
+        }
+        return;
+      }
+      this.promptCertificate(entry, prompt);
+    } catch {
+      if (active()) {
+        delete entry.certificateLookup;
+        this.fail(entry, 'CERTIFICATE_TRUST_FAILED');
+      }
+    }
+  }
+  private createReconnectState(
+    config: SessionCreate,
+    policy: ReconnectPolicy,
+    limits: Readonly<SessionWorkerLimits>,
+  ): ReconnectState {
+    const base = structuredClone(config);
+    const password =
+      config.auth.password === undefined
+        ? undefined
+        : Buffer.from(config.auth.password, 'utf8');
+    const proxyUsername =
+      config.proxy?.username === undefined
+        ? undefined
+        : Buffer.from(config.proxy.username, 'utf8');
+    const proxyPassword =
+      config.proxy?.password === undefined
+        ? undefined
+        : Buffer.from(config.proxy.password, 'utf8');
+    delete base.auth.password;
+    delete base.auth.passwordHash;
+    if (base.proxy) {
+      delete base.proxy.username;
+      delete base.proxy.password;
+    }
+    return {
+      config: base,
+      ...(password ? { password } : {}),
+      ...(proxyUsername ? { proxyUsername } : {}),
+      ...(proxyPassword ? { proxyPassword } : {}),
+      limits,
+      maxAttempts: policy.maxAttempts,
+      delayMs: policy.delayMs,
+      attempts: 0,
+      cancelled: false,
+    };
+  }
+  private reconnectConfig(entry: Entry): SessionCreate {
+    const state = entry.reconnect!;
+    const config = structuredClone(state.config);
+    if (state.password) config.auth.password = state.password.toString('utf8');
+    if (config.proxy) {
+      if (state.proxyUsername)
+        config.proxy.username = state.proxyUsername.toString('utf8');
+      if (state.proxyPassword)
+        config.proxy.password = state.proxyPassword.toString('utf8');
+    }
+    return config;
+  }
+  private wipeReconnect(entry: Entry): void {
+    const state = entry.reconnect;
+    if (!state) return;
+    state.cancelled = true;
+    delete state.timer;
+    delete state.cancelDelay;
+    state.password?.fill(0);
+    state.proxyUsername?.fill(0);
+    state.proxyPassword?.fill(0);
+    delete state.password;
+    delete state.proxyUsername;
+    delete state.proxyPassword;
+  }
+  private handleCertificate(entry: Entry, prompt: CertificatePrompt): void {
+    if (
+      entry.released ||
+      terminal(entry.snapshot.state) ||
+      entry.snapshot.state === 'closing'
+    )
+      return;
+    if (
+      entry.snapshot.state !== 'awaiting-user' ||
+      entry.certificate ||
+      entry.certificateLookup
+    ) {
+      this.fail(entry, 'WORKER_INVALID_STATE');
+      return;
+    }
+    if (
+      this.certificateTrust &&
+      entry.trustKey &&
+      entry.worker.certificateValidity === true
+    ) {
+      const lookup = Symbol('certificate-trust-lookup');
+      entry.certificateLookup = lookup;
+      void this.resolveTrustedCertificate(entry, prompt, lookup);
+      return;
+    }
+    this.promptCertificate(entry, prompt);
+  }
+  private handleCursor(entry: Entry, cursor: CursorState): void {
+    if (
+      entry.released ||
+      terminal(entry.snapshot.state) ||
+      entry.snapshot.state === 'closing'
+    )
+      return;
+    try {
+      validateCursorState(cursor);
+    } catch {
+      this.fail(entry, 'WORKER_INVALID_STATE');
+      return;
+    }
+    if (
+      entry.cursor &&
+      (cursor.revision <= entry.cursor.revision ||
+        (cursor.shapeId !== 0n &&
+          cursor.shapeId === entry.cursor.shapeId &&
+          (cursor.width !== entry.cursor.width ||
+            cursor.height !== entry.cursor.height ||
+            cursor.hotX !== entry.cursor.hotX ||
+            cursor.hotY !== entry.cursor.hotY)))
+    ) {
+      this.fail(entry, 'WORKER_INVALID_STATE');
+      return;
+    }
+    const rgba =
+      cursor.rgba &&
+      (entry.cursor?.shapeId === cursor.shapeId
+        ? entry.cursor.rgba
+        : Buffer.from(cursor.rgba));
+    entry.cursor = {
+      ...cursor,
+      ...(rgba ? { rgba } : {}),
+    };
+    this.emit('event', {
+      type: 'cursor.state',
+      session: structuredClone(entry.snapshot),
+      cursor: entry.cursor,
+    });
+  }
+  private handleDisplay(entry: Entry, display: DisplayState): void {
+    if (
+      entry.released ||
+      terminal(entry.snapshot.state) ||
+      entry.snapshot.state === 'closing'
+    )
+      return;
+    const previous = entry.display;
+    try {
+      validateDisplayState(display);
+      if (
+        entry.snapshot.state !== 'connected' ||
+        display.dynamicResolution !== entry.dynamicResolution ||
+        (previous &&
+          (display.generation < previous.generation ||
+            (display.generation === previous.generation &&
+              (display.width !== previous.width ||
+                display.height !== previous.height ||
+                display.framebufferRevision !==
+                  previous.framebufferRevision)) ||
+            (display.generation > previous.generation &&
+              display.framebufferRevision <= previous.framebufferRevision)))
+      )
+        throw new Error('Invalid display state');
+    } catch {
+      this.fail(entry, 'WORKER_INVALID_STATE');
+      return;
+    }
+    entry.display = { ...display };
+    this.displayEvent(
+      entry,
+      previous && display.generation > previous.generation
+        ? 'display.resize'
+        : 'display.info',
+    );
+  }
+  private handleTouch(entry: Entry, touch: TouchState): void {
+    if (
+      entry.released ||
+      terminal(entry.snapshot.state) ||
+      entry.snapshot.state === 'closing'
+    )
+      return;
+    const previous = entry.touch;
+    try {
+      validateTouchState(touch);
+      if (
+        entry.snapshot.state !== 'connected' ||
+        touch.enabled !== entry.touchEnabled ||
+        (previous &&
+          (touch.revision <= previous.revision ||
+            touch.generation < previous.generation ||
+            (touch.generation === previous.generation &&
+              (touch.width !== previous.width ||
+                touch.height !== previous.height))))
+      )
+        throw new Error('Invalid touch state');
+    } catch {
+      this.fail(entry, 'WORKER_INVALID_STATE');
+      return;
+    }
+    entry.touch = { ...touch };
+    this.emit('event', {
+      type: 'touch.info',
+      session: structuredClone(entry.snapshot),
+      touch: { ...touch },
+    });
+  }
+  private handleWorkerFailure(entry: Entry, code?: SessionErrorCode): void {
+    if (this.reconnectable(entry, code)) {
+      this.beginReconnect(entry);
+      return;
+    }
+    this.fail(
+      entry,
+      code && Object.hasOwn(failures, code) ? code : 'WORKER_FAILED',
+    );
+  }
+  private reconnectable(entry: Entry, code?: SessionErrorCode): boolean {
+    const state = entry.reconnect;
+    if (
+      !state ||
+      state.cancelled ||
+      entry.released ||
+      terminal(entry.snapshot.state) ||
+      entry.snapshot.state === 'closing' ||
+      this.stopping ||
+      state.retiring ||
+      state.timer
+    )
+      return false;
+    const resolved =
+      code && Object.hasOwn(failures, code) ? code : 'WORKER_FAILED';
+    return (
+      reconnectableFailures.has(resolved) && state.attempts < state.maxAttempts
+    );
+  }
+  private beginReconnect(entry: Entry): void {
+    const state = entry.reconnect;
+    if (
+      !state ||
+      state.cancelled ||
+      entry.released ||
+      terminal(entry.snapshot.state) ||
+      entry.snapshot.state === 'closing' ||
+      this.stopping
+    )
+      return;
+    if (!transitions[entry.snapshot.state]?.includes('reconnecting')) {
+      this.fail(entry, 'WORKER_INVALID_STATE');
+      return;
+    }
+    const previous = entry.worker;
+    entry.workerEpoch++;
+    for (const unsubscribe of entry.unsubscribers.splice(0)) {
+      try {
+        unsubscribe();
+      } catch {
+        /* Reconnect continues after a faulty listener cleanup. */
+      }
+    }
+    entry.tokens.clear();
+    entry.attachments.clear();
+    delete entry.certificate;
+    delete entry.certificateLookup;
+    delete entry.certificateBusy;
+    delete entry.cursor;
+    delete entry.display;
+    delete entry.touch;
+    delete entry.audio;
+    delete entry.audioListener;
+    this.transition(entry, 'reconnecting');
+    const retire = this.retireWorker(previous);
+    const retirement = { worker: previous, promise: retire };
+    state.retiring = retirement;
+    void retire.then((joined) => {
+      if (state.retiring !== retirement) return;
+      if (
+        state.cancelled ||
+        entry.released ||
+        terminal(entry.snapshot.state) ||
+        entry.snapshot.state === 'closing'
+      )
+        return;
+      if (!joined) {
+        this.fail(entry, 'WORKER_FAILED');
+        return;
+      }
+      delete state.retiring;
+      state.retiredWorker = previous;
+      this.scheduleReconnectAttempt(entry);
+    });
+  }
+  private retireWorker(worker: SessionWorker): Promise<boolean> {
+    return (async () => {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          Promise.resolve().then(() => worker.close()),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error()),
+              this.options.shutdownTimeoutMs,
+            );
+            timer.unref();
+          }),
+        ]);
+        return true;
+      } catch {
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        try {
+          const completion = worker.terminate();
+          if (!completion || typeof completion.then !== 'function')
+            return false;
+          await Promise.race([
+            Promise.resolve(completion),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error()),
+                this.options.terminationTimeoutMs,
+              );
+              timer.unref();
+            }),
+          ]);
+          return true;
+        } catch {
+          return false;
+        }
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    })();
+  }
+  private scheduleReconnectAttempt(entry: Entry): void {
+    const state = entry.reconnect;
+    if (
+      !state ||
+      state.cancelled ||
+      state.timer ||
+      entry.released ||
+      terminal(entry.snapshot.state) ||
+      entry.snapshot.state === 'closing' ||
+      this.stopping
+    )
+      return;
+    if (state.attempts >= state.maxAttempts) {
+      this.fail(entry, 'WORKER_FAILED');
+      return;
+    }
+    const run = () => {
+      delete state.timer;
+      delete state.cancelDelay;
+      if (
+        state.cancelled ||
+        entry.released ||
+        terminal(entry.snapshot.state) ||
+        entry.snapshot.state === 'closing' ||
+        this.stopping
+      )
+        return;
+      void this.startReconnectAttempt(entry);
+    };
+    if (state.delayMs === 0) {
+      queueMicrotask(run);
+      return;
+    }
+    state.cancelDelay = () => {
+      if (state.timer) clearTimeout(state.timer);
+      delete state.timer;
+      delete state.cancelDelay;
+    };
+    state.timer = setTimeout(run, state.delayMs);
+    state.timer.unref();
+  }
+  private async startReconnectAttempt(entry: Entry): Promise<void> {
+    const state = entry.reconnect;
+    if (
+      !state ||
+      state.cancelled ||
+      entry.released ||
+      terminal(entry.snapshot.state) ||
+      entry.snapshot.state === 'closing' ||
+      this.stopping ||
+      state.attempts >= state.maxAttempts
+    )
+      return;
+    state.attempts++;
+    if (!transitions[entry.snapshot.state]?.includes('connecting')) {
+      this.fail(entry, 'WORKER_INVALID_STATE');
+      return;
+    }
+    this.transition(entry, 'connecting');
+    let worker: SessionWorker;
+    try {
+      if (!this.factory) throw new Error();
+      worker = this.factory(state.limits);
+      if (
+        !worker ||
+        typeof worker !== 'object' ||
+        this.ownedWorkers.has(worker)
+      )
+        throw new Error();
+    } catch {
+      this.retryReconnect(entry, 'WORKER_START_FAILED');
+      return;
+    }
+    this.ownedWorkers.add(worker);
+    delete state.retiredWorker;
+    entry.worker = worker;
+    const epoch = ++entry.workerEpoch;
+    this.bindReplacementWorker(entry, worker, epoch);
+    try {
+      await this.start(entry, this.reconnectConfig(entry), true);
+    } catch (error) {
+      if (
+        entry.workerEpoch !== epoch ||
+        state.cancelled ||
+        entry.released ||
+        terminal(entry.snapshot.state) ||
+        (entry.snapshot.state as SessionState) === 'closing' ||
+        this.stopping
+      )
+        return;
+      this.handleWorkerFailure(
+        entry,
+        error instanceof SessionError ? error.code : 'WORKER_START_FAILED',
+      );
+    }
+  }
+  private retryReconnect(entry: Entry, code: SessionErrorCode): void {
+    const state = entry.reconnect;
+    if (
+      !state ||
+      state.cancelled ||
+      entry.released ||
+      terminal(entry.snapshot.state) ||
+      entry.snapshot.state === 'closing' ||
+      this.stopping
+    )
+      return;
+    if (state.attempts >= state.maxAttempts) {
+      this.fail(entry, code);
+      return;
+    }
+    if (entry.snapshot.state !== 'reconnecting') {
+      if (!transitions[entry.snapshot.state]?.includes('reconnecting')) {
+        this.fail(entry, 'WORKER_INVALID_STATE');
+        return;
+      }
+      this.transition(entry, 'reconnecting');
+    }
+    this.scheduleReconnectAttempt(entry);
+  }
+  private bindFreeRdpLog(
+    entry: Entry,
+    worker: SessionWorker,
+    epoch?: number,
+  ): void {
+    const sink = this.freeRdpLog;
+    if (!sink || !worker.onFreeRdpLog) return;
+    entry.unsubscribers.push(
+      worker.onFreeRdpLog((value) => {
+        if (
+          this.stopping ||
+          entry.released ||
+          (epoch !== undefined && entry.workerEpoch !== epoch) ||
+          !value ||
+          typeof value !== 'object' ||
+          typeof value.level !== 'string' ||
+          !freeRdpLogLevels.has(value.level) ||
+          typeof value.text !== 'string' ||
+          value.text.length > 512 ||
+          !/^[\x20-\x7e]*$/.test(value.text)
+        )
+          return;
+        try {
+          sink(
+            Object.freeze({
+              sessionId: entry.snapshot.sessionId,
+              level: value.level,
+              text: value.text,
+            }),
+          );
+        } catch {
+          /* A host log sink failure never changes session state. */
+        }
+      }),
+    );
+  }
+  private bindReplacementWorker(
+    entry: Entry,
+    worker: SessionWorker,
+    epoch: number,
+  ): void {
+    const active = () => entry.workerEpoch === epoch;
+    entry.unsubscribers.push(
+      worker.onState((state) => {
+        if (!active()) return;
+        this.workerState(entry, state);
+      }),
+    );
+    entry.unsubscribers.push(
+      worker.onFailure((code) => {
+        if (!active()) return;
+        this.handleWorkerFailure(entry, code);
+      }),
+    );
+    this.bindFreeRdpLog(entry, worker, epoch);
+    if (worker.onCertificate)
+      entry.unsubscribers.push(
+        worker.onCertificate((prompt) => {
+          if (!active()) return;
+          this.handleCertificate(entry, prompt);
+        }),
+      );
+    if (worker.onCursor)
+      entry.unsubscribers.push(
+        worker.onCursor((cursor) => {
+          if (!active()) return;
+          this.handleCursor(entry, cursor);
+        }),
+      );
+    if (worker.onDisplay)
+      entry.unsubscribers.push(
+        worker.onDisplay((display) => {
+          if (!active()) return;
+          this.handleDisplay(entry, display);
+        }),
+      );
+    if (worker.onTouch)
+      entry.unsubscribers.push(
+        worker.onTouch((touch) => {
+          if (!active()) return;
+          this.handleTouch(entry, touch);
+        }),
+      );
   }
   private fail(entry: Entry, code: SessionErrorCode): void {
     if (terminal(entry.snapshot.state)) return;
     entry.snapshot.error = new SessionError(code).failure;
     entry.tokens.clear();
     delete entry.certificate;
+    delete entry.certificateLookup;
+    delete entry.certificateBusy;
     delete entry.cursor;
     delete entry.display;
     delete entry.touch;
@@ -1220,9 +2581,18 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
   private cleanup(entry: Entry): Promise<void> {
     if (entry.cleanup) return entry.cleanup;
     entry.abort.abort();
+    this.cancelIdleTimeout(entry);
+    const reconnect = entry.reconnect;
+    if (reconnect) {
+      reconnect.cancelDelay?.();
+      if (reconnect.timer) clearTimeout(reconnect.timer);
+      this.wipeReconnect(entry);
+    }
     entry.tokens.clear();
     const microphoneClose = entry.microphoneOwnership?.close();
     const clipboardClose = entry.clipboardOwnership?.close();
+    entry.printJobs?.clear();
+    delete entry.printDownload;
     const filesClose = entry.files?.close();
     delete entry.clipboardGrant;
     delete entry.clipboard;
@@ -1231,6 +2601,8 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
     delete entry.microphone;
     delete entry.microphoneListener;
     delete entry.certificate;
+    delete entry.certificateLookup;
+    delete entry.certificateBusy;
     delete entry.cursor;
     delete entry.display;
     delete entry.touch;
@@ -1250,7 +2622,12 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       const graceful = Promise.all([
         Promise.resolve().then(async () => {
           await filesClose;
-          await entry.worker.close();
+          const retiring = reconnect?.retiring;
+          if (retiring && retiring.worker === entry.worker) {
+            if (!(await retiring.promise)) throw new Error();
+          } else if (reconnect?.retiredWorker !== entry.worker) {
+            await entry.worker.close();
+          }
         }),
         microphoneClose,
         clipboardClose,
@@ -1289,6 +2666,8 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       } finally {
         if (timer) clearTimeout(timer);
         entry.released = retired;
+        entry.finishHostPortAudit?.();
+        delete entry.finishHostPortAudit;
         if (!retired) {
           // Bounded API waiting is not proof that an owned worker has retired.
           const release = () => {
@@ -1312,9 +2691,30 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
   /** Returns session-bound authority; every operation/IO checks live state. */
   files(id: string, principal: Principal): ManagedFiles {
     const entry = this.entry(id, principal);
-    if (!entry.files) throw new SessionError('FILES_NOT_IMPLEMENTED');
+    if (!this.filesPolicy || !entry.files)
+      throw new SessionError('FILES_NOT_IMPLEMENTED');
     entry.files.authorize();
     return entry.files;
+  }
+  listPrintJobs(id: string, principal: Principal): PrintJob[] {
+    const entry = this.entry(id, principal);
+    if (!entry.printJobs || !entry.files) throw new FileError('FILE_NOT_FOUND');
+    entry.files.authorize();
+    return Array.from(entry.printJobs, ([jobId, job]) => ({
+      jobId,
+      size: job.size,
+    }));
+  }
+  async downloadPrintJob(
+    id: string,
+    principal: Principal,
+    jobId: string,
+    signal?: AbortSignal,
+  ) {
+    const entry = this.entry(id, principal);
+    const job = entry.printJobs?.get(jobId);
+    if (!job || !entry.printDownload) throw new FileError('FILE_NOT_FOUND');
+    return entry.printDownload(jobId, job.nativeId, job.size, signal);
   }
   async close(id: string, principal: Principal): Promise<SessionSnapshot> {
     const entry = this.entry(id, principal);
@@ -1419,6 +2819,7 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
     entry.tokens.delete(hash);
     const lease = Symbol();
     entry.attachments.set(channel, lease);
+    this.cancelIdleTimeout(entry);
     let capturing = false;
     let audioFailed = false;
     let microphoneFailed = false;
@@ -1853,10 +3254,40 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
           !entry.worker.decideCertificate ||
           !response ||
           typeof response.accept !== 'boolean' ||
+          (response.remember !== undefined &&
+            typeof response.remember !== 'boolean') ||
           response.challenge !== prompt.challenge ||
-          response.fingerprint !== prompt.fingerprint
+          response.fingerprint !== prompt.fingerprint ||
+          entry.certificateBusy
         )
           throw new SessionError('CERTIFICATE_PROMPT_STALE');
+        if (response.remember === true) {
+          if (
+            response.accept !== true ||
+            !this.certificateTrust ||
+            !entry.trustKey ||
+            entry.worker.certificateValidity !== true ||
+            prompt.hostnameMismatch
+          )
+            throw new SessionError('CERTIFICATE_TRUST_REFUSED');
+          entry.certificateBusy = true;
+          try {
+            await this.certificateTrust.remember(
+              entry.trustKey,
+              prompt.fingerprint,
+            );
+          } catch {
+            throw new SessionError('CERTIFICATE_TRUST_FAILED');
+          } finally {
+            entry.certificateBusy = false;
+          }
+          if (
+            entry.released ||
+            terminal(entry.snapshot.state) ||
+            entry.certificate !== prompt
+          )
+            throw new SessionError('CERTIFICATE_PROMPT_STALE');
+        }
         delete entry.certificate; // Consume before awaiting backend delivery.
         try {
           await entry.worker.decideCertificate(prompt, response.accept);
@@ -1867,6 +3298,7 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       release: () => {
         if (entry.attachments.get(channel) === lease) {
           entry.attachments.delete(channel);
+          this.scheduleIdleTimeout(entry);
           if (channel === 'control') {
             if (entry.clipboardListener?.control === lease)
               delete entry.clipboardListener;
@@ -2074,6 +3506,7 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
     if (entry.resize) return 'busy';
     const reservation = Symbol();
     const generation = entry.display.generation;
+    const epoch = entry.workerEpoch;
     entry.resize = reservation;
     this.displayEvent(entry);
     let timer: NodeJS.Timeout | undefined;
@@ -2089,7 +3522,8 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
               () => entry.attachments.get(channel) === lease,
             );
           authorized();
-          const result = await entry.worker.resizeDisplay!(width, height);
+          const worker = entry.worker;
+          const result = await worker.resizeDisplay!(width, height);
           authorized();
           if (
             ![
@@ -2116,7 +3550,13 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
         })(),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
-            this.fail(entry, 'WORKER_FAILED');
+            if (
+              entry.workerEpoch === epoch &&
+              !entry.released &&
+              !terminal(entry.snapshot.state) &&
+              entry.snapshot.state !== 'closing'
+            )
+              this.fail(entry, 'WORKER_FAILED');
             reject(new SessionError('DISPLAY_FAILED'));
           }, 7000);
         }),
@@ -2170,6 +3610,7 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       return Promise.reject(new SessionError('INPUT_QUEUE_FULL'));
     }
     entry.inputPending++;
+    let deliveryEpoch: number | undefined;
     const delivery = entry.inputTail.then(async () => {
       if (entry.released || entry.snapshot.state !== 'connected') {
         if (event.type === 'text' || event.type === 'touch')
@@ -2178,10 +3619,26 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       }
       if (!authorized()) throw new SessionError('ATTACH_INVALID');
       if (event.type === 'touch') this.checkTouch(entry, event);
+      deliveryEpoch = entry.workerEpoch;
       await entry.worker.sendInput!(event);
     });
     entry.inputTail = delivery
       .catch((error: unknown) => {
+        if (deliveryEpoch !== undefined && deliveryEpoch !== entry.workerEpoch)
+          return;
+        if (
+          error instanceof SessionError &&
+          error.code === 'INPUT_FAILED' &&
+          entry.reconnect &&
+          !entry.reconnect.cancelled &&
+          !entry.released &&
+          !terminal(entry.snapshot.state) &&
+          entry.snapshot.state !== 'closing'
+        ) {
+          if (entry.snapshot.state === 'connected')
+            this.handleWorkerFailure(entry, 'WORKER_FAILED');
+          return;
+        }
         if (
           !(
             event.type === 'touch' &&
@@ -2193,6 +3650,7 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
             [
               'ATTACH_INVALID',
               'INPUT_DISPLAY_TRANSITION',
+              'INPUT_NOT_CONNECTED',
               'INPUT_NOT_IMPLEMENTED',
               'INPUT_TOUCH_UNAVAILABLE',
               'INPUT_TOUCH_INVALID_TRANSITION',
@@ -2270,6 +3728,8 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       );
       this.entries.clear();
       this.rates.clear();
+      this.spoolClients?.dispose();
+      this.hostPrinterClients?.dispose();
       this.removeAllListeners();
     })();
     return this.shutdownPromise;
