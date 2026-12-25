@@ -15,16 +15,18 @@ no ignored local credentials or SDK/cache directories are copied.
 
 After these public inputs and the pinned compiler image are fetched, Docker
 build and CTest run with networking disabled. The test container has explicit
-CPU, memory and PID limits, no capabilities, no-new-privileges and no host
-mounts. CTest fails if there are no tests and bounds each test to 60 seconds.
-The normal modern compiler/Windows and sanitizer jobs remain separate.
+CPU, memory and PID limits, no capabilities except `SETUID`/`SETGID` needed by
+the Linux serial admission test to drop to `nobody` and verify kernel
+permission refusal, no-new-privileges and no host mounts. CTest fails if there
+are no tests and bounds each test to 60 seconds. The normal modern
+compiler/Windows and sanitizer jobs remain separate.
 
 To repeat locally, prepare `build/gcc83-context` with the workflow's public-input
 steps, then run from the project root:
 
 ```sh
 docker build --platform linux/amd64 --network none -t bridge-gcc83-foundation:local build/gcc83-context
-docker run --rm --init --platform linux/amd64 --network none --cpus 2 --memory 4g --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges bridge-gcc83-foundation:local
+docker run --rm --init --platform linux/amd64 --network none --cpus 2 --memory 4g --pids-limit 256 --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges bridge-gcc83-foundation:local
 ```
 
 This is a foundation compiler regression, not linked FreeRDP, real RDP,
