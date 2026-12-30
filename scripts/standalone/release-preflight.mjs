@@ -7,6 +7,7 @@ import { standaloneGithubApi } from './release-api.mjs';
 import { publicMetadata } from '../github-delivery/publish.mjs';
 import { readJson } from '../github-delivery/manifest.mjs';
 import { standaloneProductionManifest } from './production-lock.mjs';
+import { verifyStandaloneTagSource } from './release-publish.mjs';
 
 const prefix = '/repos/SensNyaha/freerdp-browser-bridge';
 export async function standaloneReleasePreflight(
@@ -133,17 +134,6 @@ export async function standaloneReleasePreflight(
     )
   )
     throw new Error('STANDALONE_RELEASE_ASSET_READBACK_INVALID');
-  const ref = await api(prefix + '/git/ref/tags/v' + version);
-  if (
-    ref?.object?.type !== 'tag' ||
-    !/^[a-f0-9]{40}$/.test(ref.object.sha ?? '')
-  )
-    throw new Error('STANDALONE_RELEASE_TAG_INVALID');
-  const tag = await api(prefix + '/git/tags/' + ref.object.sha);
-  if (
-    tag?.object?.type !== 'commit' ||
-    tag.object.sha !== manifest.sourceCommit
-  )
-    throw new Error('STANDALONE_RELEASE_TAG_CHANGED');
+  await verifyStandaloneTagSource(api, version, manifest.sourceCommit);
   return { alreadyPublished: true, sourceCommit: manifest.sourceCommit };
 }

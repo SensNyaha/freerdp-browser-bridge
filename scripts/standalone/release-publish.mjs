@@ -15,6 +15,64 @@ import {
 import { productVersion } from '../product-version.mjs';
 
 const prefix = '/repos/SensNyaha/freerdp-browser-bridge';
+// Hosted-only test fixture and publisher repairs may follow an immutable tag.
+// These paths cannot change packaged bytes; every other path requires equality.
+const postTagDeliveryPaths = new Set([
+  'scripts/standalone/release-preflight.mjs',
+  'scripts/standalone/release-publish.mjs',
+]);
+function permittedPostTagPath(path) {
+  return (
+    typeof path === 'string' &&
+    (path.startsWith('tests/') || postTagDeliveryPaths.has(path))
+  );
+}
+export async function verifyStandaloneTagSource(api, version, sourceCommit) {
+  const tag = 'v' + version;
+  const ref = await api(prefix + '/git/ref/tags/' + tag);
+  if (
+    ref?.object?.type !== 'tag' ||
+    !/^[a-f0-9]{40}$/.test(ref.object.sha ?? '')
+  )
+    throw new Error('STANDALONE_RELEASE_TAG_INVALID');
+  const annotated = await api(prefix + '/git/tags/' + ref.object.sha);
+  if (
+    annotated?.object?.type !== 'commit' ||
+    !/^[a-f0-9]{40}$/.test(annotated.object.sha ?? '')
+  )
+    throw new Error('STANDALONE_RELEASE_TAG_CHANGED');
+  if (annotated.object.sha === sourceCommit)
+    return { tagCommit: annotated.object.sha, verifiedByComparison: false };
+  const comparison = await api(
+    prefix + '/compare/' + annotated.object.sha + '...' + sourceCommit,
+  );
+  if (
+    comparison?.status !== 'ahead' ||
+    !Number.isSafeInteger(comparison.ahead_by) ||
+    comparison.ahead_by < 1 ||
+    comparison.ahead_by > 20 ||
+    comparison.behind_by !== 0 ||
+    comparison.base_commit?.sha !== annotated.object.sha ||
+    comparison.merge_base_commit?.sha !== annotated.object.sha ||
+    comparison.total_commits !== comparison.ahead_by ||
+    !Array.isArray(comparison.commits) ||
+    comparison.commits.length !== comparison.ahead_by ||
+    !comparison.commits.some((commit) => commit?.sha === sourceCommit) ||
+    !Array.isArray(comparison.files) ||
+    comparison.files.length < 1 ||
+    comparison.files.length >= 300
+  )
+    throw new Error('STANDALONE_RELEASE_TAG_CHANGED');
+  for (const file of comparison.files) {
+    if (
+      !permittedPostTagPath(file?.filename) ||
+      (file?.previous_filename !== undefined &&
+        !permittedPostTagPath(file.previous_filename))
+    )
+      throw new Error('STANDALONE_RELEASE_TAG_CHANGED');
+  }
+  return { tagCommit: annotated.object.sha, verifiedByComparison: true };
+}
 export async function publishStandaloneRelease({
   directory,
   environment = process.env,
@@ -46,18 +104,7 @@ export async function publishStandaloneRelease({
   )
     throw new Error('STANDALONE_RELEASE_PUBLISH_SOURCE_REFUSED');
   const tag = 'v' + manifest.version;
-  const ref = await api(prefix + '/git/ref/tags/' + tag);
-  if (
-    ref?.object?.type !== 'tag' ||
-    !/^[a-f0-9]{40}$/.test(ref.object.sha ?? '')
-  )
-    throw new Error('STANDALONE_RELEASE_TAG_INVALID');
-  const annotated = await api(prefix + '/git/tags/' + ref.object.sha);
-  if (
-    annotated?.object?.type !== 'commit' ||
-    annotated.object.sha !== manifest.sourceCommit
-  )
-    throw new Error('STANDALONE_RELEASE_TAG_CHANGED');
+  await verifyStandaloneTagSource(api, manifest.version, manifest.sourceCommit);
   const endpoint = prefix + '/releases/tags/' + tag;
   let release = await api(endpoint);
   const validRelease = (value) => {

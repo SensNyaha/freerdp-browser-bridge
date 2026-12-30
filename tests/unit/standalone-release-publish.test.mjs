@@ -332,3 +332,165 @@ test('standalone preflight requires every public lock-identical core dependency 
     /STANDALONE_RELEASE_API_RESPONSE_LIMIT/,
   );
 });
+
+test('standalone tag source permits only API-proven post-tag test and publisher changes', async () => {
+  const version = '0.3.0';
+  const tagCommit = 'a'.repeat(40);
+  const annotation = 'b'.repeat(40);
+  const sourceCommit = 'd'.repeat(40);
+  const root = await mkdtemp(join(tmpdir(), 'bridge-standalone-tag-source-'));
+  try {
+    for (const platform of ['win32-x64', 'linux-x64-gnu']) {
+      const files = [];
+      for (const name of standaloneReleaseNames(version, platform)) {
+        const bytes = Buffer.from('synthetic-post-tag-' + name);
+        await writeFile(join(root, name), bytes);
+        files.push({
+          name,
+          bytes: bytes.length,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+          integrity:
+            'sha512-' + createHash('sha512').update(bytes).digest('base64'),
+        });
+      }
+      await writeFile(
+        join(root, 'standalone-' + platform + '.json'),
+        JSON.stringify({
+          schema: 1,
+          version,
+          sourceCommit,
+          platform,
+          files,
+          acceptance: {
+            portable: true,
+            installed: true,
+            realRdpDesktop: false,
+            upgradeFrom: '0.2.5',
+            os: platform === 'win32-x64' ? 'windows-2025' : 'ubuntu-24.04',
+          },
+        }),
+      );
+    }
+    const release = {
+      id: 7,
+      tag_name: 'v' + version,
+      draft: false,
+      prerelease: false,
+      assets: [],
+    };
+    const writes = [];
+    const allowedFiles = [
+      ['tests/integration/browser-spool.test.mjs', 'modified'],
+      ['tests/unit/standalone-release-publish.test.mjs', 'modified'],
+      ['scripts/standalone/release-publish.mjs', 'modified'],
+      ['scripts/standalone/release-preflight.mjs', 'modified'],
+    ];
+    const allowedComparison = () => ({
+      status: 'ahead',
+      ahead_by: 1,
+      behind_by: 0,
+      total_commits: 1,
+      base_commit: { sha: tagCommit },
+      merge_base_commit: { sha: tagCommit },
+      commits: [{ sha: sourceCommit }],
+      files: allowedFiles.map(([filename, status]) => ({ filename, status })),
+    });
+    let comparison = allowedComparison();
+    const api = async (path, options = {}) => {
+      if (path.includes('/git/ref/'))
+        return { object: { type: 'tag', sha: annotation } };
+      if (path.includes('/git/tags/'))
+        return { object: { type: 'commit', sha: tagCommit } };
+      if (path.includes('/compare/')) return structuredClone(comparison);
+      if (options.method !== 'POST') return structuredClone(release);
+      const chunks = [];
+      for await (const chunk of options.body) chunks.push(chunk);
+      const bytes = Buffer.concat(chunks);
+      const name = new URL(path).searchParams.get('name');
+      writes.push(name);
+      const asset = {
+        name,
+        state: 'uploaded',
+        size: bytes.length,
+        digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
+      };
+      release.assets.push(asset);
+      return structuredClone(asset);
+    };
+    const options = {
+      directory: root,
+      environment: { ...environment, GITHUB_SHA: sourceCommit },
+      api,
+    };
+    for (const mutate of [
+      (value) => {
+        value.files = [
+          { filename: 'apps/standalone/src/main.ts', status: 'modified' },
+        ];
+      },
+      (value) => {
+        value.files = [
+          {
+            filename: 'tests/unit/standalone-release-publish.test.mjs',
+            previous_filename: 'packages/api/src/index.ts',
+            status: 'renamed',
+          },
+        ];
+      },
+      (value) => (value.status = 'diverged'),
+      (value) => (value.behind_by = 1),
+      (value) => (value.merge_base_commit.sha = sourceCommit),
+      (value) => (value.base_commit.sha = sourceCommit),
+      (value) => (value.total_commits = 2),
+      (value) => (value.commits = [{ sha: tagCommit }]),
+      (value) => (value.files = []),
+      (value) => {
+        value.ahead_by = 21;
+        value.total_commits = 21;
+        value.commits = Array.from({ length: 21 }, () => ({
+          sha: sourceCommit,
+        }));
+      },
+      (value) => {
+        value.files = Array.from({ length: 300 }, (_, index) => ({
+          filename: 'tests/synthetic-' + index + '.test.mjs',
+          status: 'modified',
+        }));
+      },
+    ]) {
+      comparison = allowedComparison();
+      mutate(comparison);
+      await assert.rejects(
+        publishStandaloneRelease(options),
+        /STANDALONE_RELEASE_TAG_CHANGED/,
+      );
+      assert.equal(writes.length, 0);
+    }
+    comparison = allowedComparison();
+    assert.equal((await publishStandaloneRelease(options)).uploaded, 9);
+    assert.equal(writes.length, 9);
+    const download = async () =>
+      new Response(await readFile(join(root, 'standalone-manifest.json')));
+    assert.equal(
+      (
+        await standaloneReleasePreflight(version, {
+          api,
+          download,
+        })
+      ).alreadyPublished,
+      true,
+    );
+    comparison = allowedComparison();
+    comparison.files = [
+      { filename: 'scripts/standalone/release-build.mjs', status: 'modified' },
+    ];
+    await assert.rejects(
+      standaloneReleasePreflight(version, { api, download }),
+      /STANDALONE_RELEASE_TAG_CHANGED/,
+    );
+  } finally {
+    assert.equal(dirname(root), resolve(tmpdir()));
+    assert.match(basename(root), /^bridge-standalone-tag-source-[A-Za-z0-9]+$/);
+    await rm(root, { recursive: true, force: true });
+  }
+});
