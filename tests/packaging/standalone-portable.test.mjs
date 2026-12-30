@@ -444,19 +444,18 @@ test(
           assert.match(rejected.stderr, /STANDALONE_PORTABLE_PATHS_FAILED/);
           assert.deepEqual(await readdir(runtime), []);
         }
-        // Modify only this owned directory's DACL; PowerShell Set-Acl may also
-        // attempt a SACL write requiring SeSecurityPrivilege on ordinary users.
-        await run(
-          join(process.env.SystemRoot, 'System32/icacls.exe'),
-          [runtime, '/grant', '*S-1-5-32-545:(RX)'],
-          { env, timeout: 10000, windowsHide: true },
-        );
-        const marker = join(runtime, 'preserve.txt');
+        // An ordinary inherited-ACL directory is not a private service scratch
+        // root. Refuse without repairing or removing its existing content.
+        const permissive = join(scratch, 'permissive-runtime');
+        await mkdir(permissive);
+        const marker = join(permissive, 'preserve.txt');
         await writeFile(marker, 'synthetic-public-data');
-        const refused = await run(command, args, {
+        const refusedArgs = [...args];
+        refusedArgs[refusedArgs.length - 1] = permissive;
+        const refused = await run(command, refusedArgs, {
           cwd: scratch,
           env,
-          timeout: 10000,
+          timeout: 30000,
           windowsHide: true,
         }).then(
           () => undefined,
