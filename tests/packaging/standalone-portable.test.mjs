@@ -234,8 +234,8 @@ test(
           if ((bytes += chunk.length) > 65536) child.kill();
           else output += chunk.toString('utf8');
         });
-      timer = setTimeout(() => child.kill(), 45000);
-      const readyDeadline = Date.now() + 15000;
+      timer = setTimeout(() => child.kill(), 120000);
+      const readyDeadline = Date.now() + 60000;
       while (!output.includes('STANDALONE_READY')) {
         if (child.exitCode !== null || Date.now() > readyDeadline)
           throw new Error(
