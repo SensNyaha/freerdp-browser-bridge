@@ -33,23 +33,100 @@ std::pair<std::string_view, std::string_view> split(std::string_view path) noexc
                              std::pair{path.substr(0, slash), path.substr(slash + 1)};
 }
 } // namespace
+class SandboxDriveFile final : public DriveFile {
+  FileView view_;
+public:
+  explicit SandboxDriveFile(FileView view) : view_(std::move(view)) {}
+  StoreIo read(std::uint64_t offset, ::bridge::compat::span<std::uint8_t> output,
+               std::uint8_t preserve) override { return view_.read(offset, output, preserve); }
+  StoreIo write(std::uint64_t offset, ::bridge::compat::span<const std::uint8_t> input,
+                std::uint8_t preserve) override { return view_.write(offset, input, preserve); }
+  StoreIo append(::bridge::compat::span<const std::uint8_t> input,
+                 std::uint8_t preserve) override { return view_.append(input, preserve); }
+  StoreStatus resize(std::uint64_t bytes, std::uint8_t preserve) override {
+    return view_.resize(bytes, preserve);
+  }
+  StoreSize size() override { return view_.size(); }
+  void close() override { view_.close(); }
+};
+class SandboxDriveShare final : public DriveShare {
+  ScopedSandbox scope_;
+public:
+  explicit SandboxDriveShare(ScopedSandbox scope) : scope_(std::move(scope)) {}
+  RootAccess access() const noexcept override { return scope_.access(); }
+  NativeFileId root() const noexcept override { return scope_.root(); }
+  DriveVolume volume() const override {
+    const auto value = scope_.quota();
+    if (value.second.status != QuotaStatus::ok || value.second.retired)
+      return {DriveStatus::retired};
+    return {DriveStatus::ok, scope_.access(), value.first.bytes,
+            value.first.bytes - std::min(value.first.bytes, value.second.bytes), false};
+  }
+  EntryResult resolve(std::string_view path) const override { return scope_.resolve(path); }
+  EntryResult info(NativeFileId id) const override { return scope_.info(id); }
+  EntryResult find_child(NativeFileId parent, std::string_view name) const override {
+    return scope_.find_child(parent, name);
+  }
+  EntryResult create_entry(NativeFileId parent, std::string_view name, EntryKind kind) override {
+    return scope_.create_entry(parent, name, kind);
+  }
+  DriveOpenView open(NativeFileId id, RootAccess access) override {
+    auto opened = scope_.open(id, access);
+    DriveOpenView result{opened.status, nullptr};
+    if (opened.status == StoreStatus::ok)
+      result.file = std::make_unique<SandboxDriveFile>(std::move(opened.view));
+    return result;
+  }
+  FilePage list(NativeFileId parent, NativeFileId after, std::size_t count) const override {
+    return scope_.list(parent, after, count);
+  }
+  StoreStatus rename(NativeFileId id, NativeFileId parent, std::string_view name, bool replace,
+                     std::uint8_t preserve) override {
+    return scope_.rename(id, parent, name, replace, preserve);
+  }
+  StoreStatus set_basic(NativeFileId id, const FileBasic &basic, std::uint8_t preserve) override {
+    return scope_.set_basic(id, basic, preserve);
+  }
+  StoreStatus remove(NativeFileId id) override { return scope_.remove(id); }
+  std::pair<StoreStatus, std::shared_ptr<DriveShare>> scope(NativeFileId id,
+                                                             RootAccess access) const override {
+    auto scoped = scope_.scope(id, access);
+    if (scoped.first != StoreStatus::ok) return {scoped.first, nullptr};
+    return {StoreStatus::ok,
+            std::make_shared<SandboxDriveShare>(std::move(scoped.second))};
+  }
+};
+std::shared_ptr<DriveShare> make_sandbox_drive_share(ScopedSandbox &&scope) {
+  return std::make_shared<SandboxDriveShare>(std::move(scope));
+}
 struct DriveSession::Handle {
   std::size_t share = 0;
   NativeFileId id = 0;
   EntryKind kind = EntryKind::file;
   DriveAccess access = DriveAccess::none, shared = DriveAccess::none;
-  FileView file;
-  ScopedSandbox directory;
+  std::unique_ptr<DriveFile> file;
+  std::shared_ptr<DriveShare> directory;
   bool ready = false, xrdp_legacy_delete = false;
   std::uint8_t preserve = 0;
 };
 DriveSession::DriveSession(std::vector<ScopedSandbox> shares, std::size_t maximum_handles,
                              bool xrdp_legacy_delete)
-    : shares_(std::move(shares)), maximum_handles_(maximum_handles), xrdp_legacy_delete_(xrdp_legacy_delete) {
-  if (shares_.empty() || shares_.size() > 32 || !maximum_handles || maximum_handles > 128 ||
-      std::any_of(shares_.begin(), shares_.end(), [&](const auto &share) {
-        return !share || share.state_ != shares_.front().state_;
+    : maximum_handles_(maximum_handles), xrdp_legacy_delete_(xrdp_legacy_delete) {
+  if (shares.empty() || shares.size() > 32 || !maximum_handles || maximum_handles > 128 ||
+      std::any_of(shares.begin(), shares.end(), [&](const auto &share) {
+        return !share || share.state_ != shares.front().state_;
       }))
+    throw std::invalid_argument("Invalid drive reservation");
+  shares_.reserve(shares.size());
+  for (auto &share : shares)
+    shares_.push_back(std::make_shared<SandboxDriveShare>(std::move(share)));
+}
+DriveSession::DriveSession(std::vector<std::shared_ptr<DriveShare>> shares, std::size_t maximum_handles,
+                           bool xrdp_legacy_delete)
+    : shares_(std::move(shares)), maximum_handles_(maximum_handles),
+      xrdp_legacy_delete_(xrdp_legacy_delete) {
+  if (shares_.empty() || shares_.size() > 32 || !maximum_handles || maximum_handles > 128 ||
+      std::any_of(shares_.begin(), shares_.end(), [](const auto &share) { return !share; }))
     throw std::invalid_argument("Invalid drive reservation");
 }
 DriveSession::~DriveSession() { retire(); }
@@ -70,7 +147,7 @@ bool DriveSession::compatible(NativeFileId id, DriveAccess access, DriveAccess s
   }
   return true;
 }
-DriveStatus DriveSession::pending(const ScopedSandbox &scope, const FileInfo &entry) const {
+DriveStatus DriveSession::pending(const DriveShare &scope, const FileInfo &entry) const {
   auto current = entry;
   for (unsigned depth = 0; depth <= maximum_path_depth; ++depth) {
     if (deleting_.count(current.id)) return DriveStatus::delete_pending;
@@ -95,7 +172,7 @@ DriveOpened DriveSession::open(std::size_t share, const DriveOpen &request) {
   case DriveDisposition::overwrite: case DriveDisposition::overwrite_if: case DriveDisposition::supersede: break;
   default: return {DriveStatus::invalid};
   }
-  auto &scope = shares_[share];
+  auto &scope = *shares_[share];
   if (request.xrdp_legacy_delete &&
       (!xrdp_legacy_delete_ || scope.access() != RootAccess::read_write ||
        request.access != DriveAccess::none || request.disposition != DriveDisposition::open ||
@@ -162,13 +239,15 @@ DriveOpened DriveSession::open(std::size_t share, const DriveOpen &request) {
   auto &opened = *at->second;
   bool keep = false, created = false, marked = false;
   struct Rollback {
-    DriveSession &owner; std::uint32_t key; bool &keep, &created, &marked; ScopedSandbox &scope;
+    DriveSession &owner; std::uint32_t key; bool &keep, &created, &marked; DriveShare &scope;
     ~Rollback() {
       if (keep) return;
       const auto found = owner.handles_.find(key);
       if (found == owner.handles_.end()) return;
       const auto id = found->second->id;
-      found->second->file.close();found->second->directory.close();
+      if (found->second->file) found->second->file->close();
+      found->second->file.reset();
+      found->second->directory.reset();
       owner.handles_.erase(found);
       if (marked) owner.deleting_.erase(id);
       if (created) {
@@ -200,12 +279,12 @@ DriveOpened DriveSession::open(std::size_t share, const DriveOpen &request) {
     auto file = scope.open(entry.info.id, (has(granted, DriveAccess::write) || has(granted, DriveAccess::append))
                                            ? RootAccess::read_write : RootAccess::read_only);
     if (file.status != StoreStatus::ok) return {convert(file.status)};
-    opened.file = std::move(file.view);
+    opened.file = std::move(file.file);
     if (truncate || (!exists && request.allocation_bytes)) {
-      const auto resized = opened.file.resize(request.allocation_bytes);
+      const auto resized = opened.file->resize(request.allocation_bytes);
       if (resized != StoreStatus::ok) return {convert(resized)};
     }
-    const auto size = opened.file.size();
+    const auto size = opened.file->size();
     if (size.status != StoreStatus::ok) return {convert(size.status)};
     entry.info.bytes = size.bytes;
   } else {
@@ -215,7 +294,7 @@ DriveOpened DriveSession::open(std::size_t share, const DriveOpen &request) {
   }
   if ((!exists || truncate) && request.attributes) {
     FileBasic basic;basic.attributes = request.attributes;
-    const auto changed = scope.set_basic(entry.info.id, basic);
+    const auto changed = scope.set_basic(entry.info.id, basic, 0);
     if (changed != StoreStatus::ok) return {convert(changed)};
     const auto refreshed = scope.info(entry.info.id);
     if (refreshed.status != StoreStatus::ok) return {convert(refreshed.status)};
@@ -229,11 +308,13 @@ DriveStatus DriveSession::close_locked(std::size_t share, std::uint32_t key) {
   auto *opened = handle(share, key);
   if (!opened) return DriveStatus::invalid_handle;
   const auto id = opened->id;
-  opened->file.close();opened->directory.close();
+  if (opened->file) opened->file->close();
+  opened->file.reset();
+  opened->directory.reset();
   handles_.erase(key);
   if (!deleting_.count(id)) return DriveStatus::ok;
   for (const auto &other : handles_) if (other.second->ready && other.second->id == id) return DriveStatus::ok;
-  const auto removed = shares_[deleting_.at(id)].remove(id);
+  const auto removed = shares_[deleting_.at(id)]->remove(id);
   deleting_.erase(id);
   return removed == StoreStatus::missing ? DriveStatus::ok : convert(removed);
 }
@@ -246,7 +327,7 @@ DriveInfo DriveSession::info(std::size_t share, std::uint32_t key) {
   if (retired_) return {DriveStatus::retired};
   const auto *opened = handle(share, key);
   if (!opened) return {DriveStatus::invalid_handle};
-  const auto entry = shares_[share].info(opened->id);
+  const auto entry = shares_[share]->info(opened->id);
   return {convert(entry.status), entry.info, deleting_.count(opened->id) != 0};
 }
 DriveStatus DriveSession::set_basic(std::size_t share, std::uint32_t key, const FileBasic &requested) {
@@ -255,7 +336,7 @@ DriveStatus DriveSession::set_basic(std::size_t share, std::uint32_t key, const 
   auto *opened = handle(share, key);
   if (!opened) return DriveStatus::invalid_handle;
   if (!valid_basic(requested, true)) return DriveStatus::invalid;
-  if (!has(opened->access, DriveAccess::metadata_write) || shares_[share].access() != RootAccess::read_write)
+  if (!has(opened->access, DriveAccess::metadata_write) || shares_[share]->access() != RootAccess::read_write)
     return DriveStatus::denied;
   if (deleting_.count(opened->id)) return DriveStatus::delete_pending;
   auto basic = requested;auto preserve = opened->preserve;
@@ -263,7 +344,7 @@ DriveStatus DriveSession::set_basic(std::size_t share, std::uint32_t key, const 
     if (basic.times[i] == preserve_file_time) { preserve |= static_cast<std::uint8_t>(1U << i);basic.times[i] = 0; }
     else if (basic.times[i] == resume_file_time) { preserve &= static_cast<std::uint8_t>(~(1U << i));basic.times[i] = 0; }
   }
-  const auto changed = shares_[share].set_basic(opened->id, basic, preserve);
+  const auto changed = shares_[share]->set_basic(opened->id, basic, preserve);
   if (changed == StoreStatus::ok) opened->preserve = preserve;
   return convert(changed);
 }
@@ -271,11 +352,10 @@ DriveVolume DriveSession::volume(std::size_t share) const {
   std::lock_guard lock(mutex_);
   if (retired_) return {DriveStatus::retired};
   if (share >= shares_.size()) return {DriveStatus::invalid};
-  const auto value = shares_[share].quota();
-  if (value.second.status != QuotaStatus::ok || value.second.retired)
-    return {DriveStatus::retired};
-  return {DriveStatus::ok, shares_[share].access(), value.first.bytes,
-            value.first.bytes - std::min(value.first.bytes, value.second.bytes), xrdp_legacy_delete_};
+  auto value = shares_[share]->volume();
+  if (value.status != DriveStatus::ok) return value;
+  value.xrdp_legacy_delete = xrdp_legacy_delete_;
+  return value;
 }
 DriveIo DriveSession::read(std::size_t share, std::uint32_t key, std::uint64_t offset,
                            ::bridge::compat::span<std::uint8_t> bytes) {
@@ -285,7 +365,7 @@ DriveIo DriveSession::read(std::size_t share, std::uint32_t key, std::uint64_t o
   if (!opened) return {DriveStatus::invalid_handle};
   if (opened->kind != EntryKind::file) return {DriveStatus::is_directory};
   if (!has(opened->access, DriveAccess::read)) return {DriveStatus::denied};
-  const auto result = opened->file.read(offset, bytes, opened->preserve);
+  const auto result = opened->file->read(offset, bytes, opened->preserve);
   return {convert(result.status), result.bytes};
 }
 DriveIo DriveSession::write(std::size_t share, std::uint32_t key, std::uint64_t offset,
@@ -296,7 +376,7 @@ DriveIo DriveSession::write(std::size_t share, std::uint32_t key, std::uint64_t 
   if (!opened) return {DriveStatus::invalid_handle};
   if (opened->kind != EntryKind::file) return {DriveStatus::is_directory};
   if (!has(opened->access, DriveAccess::write) && !has(opened->access, DriveAccess::append)) return {DriveStatus::denied};
-  const auto result = has(opened->access, DriveAccess::write) ? opened->file.write(offset, bytes, opened->preserve) : opened->file.append(bytes, opened->preserve);
+  const auto result = has(opened->access, DriveAccess::write) ? opened->file->write(offset, bytes, opened->preserve) : opened->file->append(bytes, opened->preserve);
   return {convert(result.status), result.bytes};
 }
 DriveStatus DriveSession::resize(std::size_t share, std::uint32_t key, std::uint64_t bytes) {
@@ -306,7 +386,7 @@ DriveStatus DriveSession::resize(std::size_t share, std::uint32_t key, std::uint
   if (!opened) return DriveStatus::invalid_handle;
   if (opened->kind != EntryKind::file) return DriveStatus::is_directory;
   if (!has(opened->access, DriveAccess::write)) return DriveStatus::denied;
-  return convert(opened->file.resize(bytes, opened->preserve));
+  return convert(opened->file->resize(bytes, opened->preserve));
 }
 DrivePage DriveSession::list(std::size_t share, std::uint32_t key, NativeFileId after, std::size_t count) {
   std::lock_guard lock(mutex_);
@@ -315,7 +395,7 @@ DrivePage DriveSession::list(std::size_t share, std::uint32_t key, NativeFileId 
   if (!opened) return {DriveStatus::invalid_handle};
   if (opened->kind != EntryKind::directory) return {DriveStatus::not_directory};
   if (!has(opened->access, DriveAccess::read)) return {DriveStatus::denied};
-  auto page = opened->directory.list(opened->id, after, count);
+  auto page = opened->directory->list(opened->id, after, count);
   return {convert(page.status), page.next, std::move(page.entries)};
 }
 DriveStatus DriveSession::remove_on_close(std::size_t share, std::uint32_t key, bool remove) {
@@ -324,17 +404,17 @@ DriveStatus DriveSession::remove_on_close(std::size_t share, std::uint32_t key, 
   const auto *opened = handle(share, key);
   if (!opened) return DriveStatus::invalid_handle;
   if ((!has(opened->access, DriveAccess::erase) && !opened->xrdp_legacy_delete) ||
-      shares_[share].access() != RootAccess::read_write ||
-      opened->id == shares_[share].root()) return DriveStatus::denied;
+      shares_[share]->access() != RootAccess::read_write ||
+      opened->id == shares_[share]->root()) return DriveStatus::denied;
   if (!remove) { deleting_.erase(opened->id);return DriveStatus::ok; }
-  const auto metadata = shares_[share].info(opened->id);
+  const auto metadata = shares_[share]->info(opened->id);
   if (metadata.status != StoreStatus::ok) return convert(metadata.status);
   if (metadata.info.basic.attributes & file_readonly) return DriveStatus::denied;
   for (const auto &other : handles_)
     if (other.first != key && other.second->ready && other.second->id == opened->id &&
         !has(other.second->shared, DriveAccess::erase)) return DriveStatus::sharing_violation;
   if (opened->kind == EntryKind::directory) {
-    const auto page = opened->directory.list(opened->id, 0, 1);
+    const auto page = opened->directory->list(opened->id, 0, 1);
     if (page.status != StoreStatus::ok) return convert(page.status);
     if (!page.entries.empty()) return DriveStatus::not_empty;
   }
@@ -346,7 +426,7 @@ DriveStatus DriveSession::rename(std::size_t share, std::uint32_t key, std::stri
   if (retired_) return DriveStatus::retired;
   auto *opened = handle(share, key);
   if (!opened) return DriveStatus::invalid_handle;
-  auto &scope = shares_[share];
+  auto &scope = *shares_[share];
   if (!has(opened->access, DriveAccess::erase) || scope.access() != RootAccess::read_write || opened->id == scope.root())
     return DriveStatus::denied;
   if (!valid_relative_path(target)) return DriveStatus::invalid;
@@ -362,18 +442,26 @@ DriveStatus DriveSession::rename(std::size_t share, std::uint32_t key, std::stri
   if (parent.info.kind != EntryKind::directory) return DriveStatus::not_directory;
   const auto allowed = pending(scope, parent.info);
   if (allowed != DriveStatus::ok) return allowed;
-  opened->file.close();opened->directory.close();
+  if (opened->file) opened->file->close();
+  opened->file.reset();
+  opened->directory.reset();
   const auto changed = scope.rename(opened->id, parent.info.id, parts.second, replace, opened->preserve);
   StoreStatus reopened;
   if (opened->kind == EntryKind::file) {
     auto file = scope.open(opened->id, (has(opened->access, DriveAccess::write) || has(opened->access, DriveAccess::append))
                                         ? RootAccess::read_write : RootAccess::read_only);
-    reopened = file.status;opened->file = std::move(file.view);
+    reopened = file.status;opened->file = std::move(file.file);
   } else {
     auto directory = scope.scope(opened->id, scope.access());
     reopened = directory.first;opened->directory = std::move(directory.second);
   }
-  return reopened != StoreStatus::ok ? convert(reopened) : convert(changed);
+  if (reopened != StoreStatus::ok) {
+    // The backing object was closed before the rename. Never leave a ready
+    // handle whose file/directory pointer is null; retire only this handle.
+    handles_.erase(key);
+    return convert(reopened);
+  }
+  return convert(changed);
 }
 void DriveSession::retire() {
   std::lock_guard lock(mutex_);

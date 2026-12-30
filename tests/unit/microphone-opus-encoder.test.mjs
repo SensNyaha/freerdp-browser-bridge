@@ -132,6 +132,24 @@ test('microphone Opus encoder: one codec input, exact planar conversion, closed 
   assert.equal(f.codecs[0].closes, 1);
 });
 
+test('microphone Opus encoder: accepts one-microsecond WebCodecs timestamp rounding and keeps canonical PTS', (t) => {
+  for (const offset of [-1, 0, 1]) {
+    const f = fixture(t);
+    assert.equal(f.encoder.encode(packet(260000n)), true);
+    f.output(260000 + offset);
+    assert.equal(f.received.length, 1);
+    assert.equal(f.received[0].timestampUs, 260000n);
+    assert.equal(f.encoder.stats.failed, false);
+  }
+  for (const timestamp of [259998, 260002, 259999.5, NaN]) {
+    const f = fixture(t);
+    assert.equal(f.encoder.encode(packet(260000n)), true);
+    f.output(timestamp);
+    assert.equal(f.received.length, 0);
+    assert.equal(f.encoder.stats.failed, true);
+  }
+});
+
 test('microphone Opus encoder: discontinuity retires old generation; late old callbacks cannot affect current packet', (t) => {
   const f = fixture(t);
   f.encoder.encode(packet());
@@ -191,7 +209,7 @@ test('microphone Opus encoder: output size/profile/time/description/replay or re
       mode === 'size'
         ? { byteLength: 1276 }
         : mode === 'time'
-          ? { timestamp: 1 }
+          ? { timestamp: 2 }
           : mode === 'duration'
             ? { duration: 10000 }
             : mode === 'toc'

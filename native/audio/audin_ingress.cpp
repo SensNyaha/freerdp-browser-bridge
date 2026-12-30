@@ -18,9 +18,11 @@ void dword(::bridge::compat::span<std::uint8_t> data, std::size_t at, std::size_
 }
 bool supported(::bridge::compat::span<const std::uint8_t> data, std::size_t at) noexcept {
   const auto channels = word(data, at + 2);
-  return word(data, at) == 1 && (channels == 1 || channels == 2) && dword(data, at + 4) == 48000 &&
-         dword(data, at + 8) == 48000U * channels * 2 && word(data, at + 12) == channels * 2 &&
-         word(data, at + 14) == 16 && word(data, at + 16) == 0;
+  const auto rate = dword(data, at + 4);
+  return word(data, at) == 1 && (channels == 1 || channels == 2) &&
+         (rate == 48000 || rate == 44100) && dword(data, at + 8) == rate * channels * 2 &&
+         word(data, at + 12) == channels * 2 && word(data, at + 14) == 16 &&
+         word(data, at + 16) == 0;
 }
 std::optional<std::size_t> format_size(::bridge::compat::span<const std::uint8_t> data,
                                        std::size_t at) noexcept {
@@ -39,6 +41,7 @@ std::optional<AudinPdu> AudinIngress::reject() noexcept {
 }
 void AudinIngress::reset() noexcept {
   offer_.fill(0);
+  min_frames_.fill(0);
   phase_ = AudinPhase::version;
   version_ = count_ = frames_ = 0;
 }
@@ -69,8 +72,12 @@ std::optional<AudinPdu> AudinIngress::inspect(::bridge::compat::span<const std::
       const auto size = format_size(data, at);
       if (!size)
         return reject();
-      if (supported(data, at))
+      if (supported(data, at)) {
+        // Worker cadence minimum is 10 ms at the selected sample rate.
+        min_frames_[selected] = static_cast<std::uint16_t>(
+            dword(data, at + 4) == 44100 ? 441U : 480U);
         ++selected;
+      }
       at += *size;
     }
     // Server cbSizeFormatsPacket is reserved, and arbitrary trailing ExtraData
@@ -100,7 +107,8 @@ std::optional<AudinPdu> AudinIngress::inspect(::bridge::compat::span<const std::
     if (!frames || frames > max_frames || index >= count_ || !preferred ||
         data.size() != 9 + *preferred)
       return reject();
-    if (profile_ == AudinCaptureProfile::worker && frames < worker_min_frames)
+    const auto minimum = min_frames_[index] ? min_frames_[index] : worker_min_frames;
+    if (profile_ == AudinCaptureProfile::worker && frames < minimum)
       // A valid but too frequent request gets a failed Open Reply. Keep the
       // negotiated table so the server may retry Open with an admissible size.
       return AudinPdu{AudinPduKind::open, data, version_, count_, index, frames, false};

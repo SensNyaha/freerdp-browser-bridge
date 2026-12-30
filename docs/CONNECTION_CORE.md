@@ -8,7 +8,12 @@ Supported fields: target host/port, capability-gated certificate server name
 [IP-family preference/force](IP_SETTINGS.md); password username/domain; security auto/NLA/TLS;
 strict/prompt certificate policy; minimum TLS 1.2/1.3 and capability-gated
 OpenSSL TLS security level 0..5 (`security.tlsSecurityLevel`); explicit HTTP
-CONNECT and SOCKS5 proxy routes with optional authentication; initial width/height/depth;
+CONNECT and SOCKS5 proxy routes with optional authentication; capability-gated
+RDP Gateway routes (`gateway.enabled`, host/port, transport, same/separate
+credentials or access token) over CONFIGURE schema 21 and private SECRET;
+privileged policy-gated restricted-admin / pass-the-hash target
+authentication (`auth.mode: 'restricted-admin'`, `auth.password` or 32-hex
+`auth.passwordHash`) over CONFIGURE schema 22 and private SECRET; initial width/height/depth;
 connect/TCP acknowledgement deadlines; [native video quality/FPS profiles](VIDEO_QUALITY.md)
 and capability-gated [appearance/performance settings](RDP_PERFORMANCE_SETTINGS.md);
 explicit dynamic-resolution opt-in for experimental Display Control IPC; and
@@ -19,12 +24,69 @@ The Node `SessionManager` separately consumes optional
 it is stripped before worker CONFIGURE and is not a native FreeRDP timeout.
 Recognized fields outside this slice fail
 with RDP_SETTING_NOT_IMPLEMENTED, rather than being ignored. Legacy RDP security,
-certificate ignore, TOFU, Gateway, interactive auth replacement,
+certificate ignore, TOFU, interactive auth replacement,
 complete media/input acceptance, audio and files/devices remain pending.
+RDP Gateway local configuration and credential handling pass local validation,
+capability-gated schema-21 wire/IPC tests, private secret transport and linked
+worker certificate-refusal, timeout and cancellation checks. Gateway and an
+explicit proxy route are mutually exclusive; printer cache/spool and manager
+reconnect refuse an enabled gateway. Live CON-02 verification now passes for
+the named Windows Server 2022 RD Gateway profile over HTTP/NTLM with same and
+separate gateway credentials, desktop frames, authentication failure, timeout,
+cancellation and cleanup ([Iteration 545](ITERATION_545.md)); RPC transport,
+live PAA access-token and wider Windows Server/domain profiles remain
+unclaimed. The pinned FreeRDP 3.32.1 PAA access-token flow is implemented on
+its HTTP/WebSocket RDG transport. Explicit HTTP CONNECT and SOCKS5 proxy routes
+pass live verification through independently deployed Squid 6.14 and Dante
+1.4.4 on
+RED OS 7.3 for Linux-linked GCC 8.3.0 and bundled Windows workers, including
+wrong-auth refusal without direct fallback, bounded timeout and secret absence
+([Iteration 514](ITERATION_514.md)); other proxy products/versions remain
+unclaimed.
+Policy-gated SSH jump transport (`ssh.host/port/username` plus trusted
+`SessionConfigPolicy.sshJump`/`SessionManagerOptions.sshJump`) is consumed in
+Node before CONFIGURE; it opens one strict-host-key, key-only OpenSSH stdio
+tunnel per owned worker, keeps the original target endpoint/server-name/TLS
+validation, requires `rdpServerName`/`rdpProxy`/`rdpProxyAuth`, refuses
+Gateway/proxy/restricted-admin/IP-family preferences and host printer/port
+bindings, authenticates the worker through a per-session private-IPC secret on
+its HTTP CONNECT endpoint before spawning OpenSSH, and cleans up with the
+worker. No CONFIGURE/HELLO/wire layout changed. See
+[SSH jump contract](SSH_JUMP.md) and [ADR-013](adr/ADR-013-ssh-jump-transport.md);
+live RED OS jump-host verification is recorded in
+[Iteration 516](ITERATION_516.md) and authenticated-ownership verification in
+[Iteration 533](ITERATION_533.md).
+Restricted-admin/pass-the-hash requires explicit trusted host policy
+(`SessionConfigPolicy.restrictedAdmin === true`; `SessionManagerOptions.restrictedAdmin`
+on the manager) and refuses omitted/false policy, enabled Gateway, any proxy,
+TLS-only security and manager reconnect. Schema 22 inherits the schema-20 layout
+without the Gateway block and appends the credential mode; SECRET carries only
+the restricted-admin password or the 32 ASCII hex NT hash. Native settings map
+to FreeRDP restricted-admin, console-session and NLA flags plus `PasswordHash`
+for pass-the-hash, with both secrets redacted and wiped after connect settles.
+Windows workers run WinPR SSPI (`WINPR_NATIVE_SSPI=0`) with the bundled OpenSSL
+legacy provider (`OPENSSL_MODULES=<worker executable directory>`) so NTLM/MD4
+and the WinPR password-hash path work like Linux; Linux workers installed under
+`<prefix>/bin` receive `OPENSSL_MODULES=<prefix>/lib/ossl-modules` only when
+`legacy.so` is present and retain sanitized `HOME`; these non-secret
+environment variables contain no credentials. Live Windows 10 RDP checks
+against the Samba AD domain pass restricted-admin password/NT-hash logons for
+domain and local administrators with nonblank desktop JPEG frames (including
+explicit NLA and uppercase hashes) and reject wrong passwords/hashes with
+`RDP_AUTHENTICATION_FAILED`; the target requires
+`DisableRestrictedAdmin=0`. A non-admin domain account reaches the Windows
+account-restriction screen (27,523-byte frame) and server logoff, not a
+desktop. Linux-linked GCC 8.3.0 worker checks against the same target pass;
+wider Windows Server/domain OS profiles remain open. Earlier 12,915-byte
+frames in Iteration 512 were the initial blank framebuffer and are corrected in
+[Iteration 513](ITERATION_513.md).
 The Node `SessionManager` consumes opt-in `reconnect` settings before worker
 CONFIGURE and performs bounded worker replacement with certificate recheck;
-the queued wire schema to the native worker is unchanged and still rejects
-unknown connection fields. See [session reconnect semantics](SESSION_API.md#worker-reconnect-policy).
+the reconnect policy adds no queued wire field, and schema decoding still
+rejects unknown connection fields. See [session reconnect semantics](SESSION_API.md#worker-reconnect-policy).
+`WorkerProcess.connect()` reserves its single connection attempt synchronously
+before any await; concurrent or repeated calls fail with `INVALID_STATE` without
+emitting a second `CONFIGURE` or `SECRET`.
 The experimental JPEG and H.264 browser paths are documented in
 [MEDIA_JPEG.md](MEDIA_JPEG.md) and [MEDIA_H264.md](MEDIA_H264.md).
 
@@ -54,9 +116,13 @@ AutoLogon is enabled for supplied credentials.
 
 ## Secrets and trust
 
-Configuration follows HELLO over inherited private pipes. Passwords use a separate
-4096-byte UTF-8 class. Transport copies are overwritten in Node/native code.
-The current FreeRDP password setting is overwritten/cleared after connect settles.
+Configuration follows HELLO over inherited private pipes. Password fields are
+bounded to 4096 UTF-8 bytes each; CONFIGURE schema 21 uses the separate SECRET
+message for a bounded gateway credential envelope up to 8196 bytes, and schema
+22 uses it for a restricted-admin password (1..4096 bytes) or 32-byte ASCII
+hex NT hash. Transport copies are overwritten in Node/native code. The current
+FreeRDP target, gateway and restricted-admin credential settings are
+overwritten/cleared after connect settles.
 Upstream settings snapshots and immutable JS strings may retain copies until
 freed; this is not a complete zeroization guarantee.
 
@@ -64,6 +130,14 @@ External certificate management prevents implicit trust from user known-host/
 certificate override files. OpenSSL checks chain, validity, server purpose and
 hostname/IP against its default trust store. Windows root-store integration and
 deployment-managed CA provisioning require separate implementation/acceptance.
+
+Gateway TLS is checked strictly against the configured gateway hostname/port
+with `VERIFY_CERT_FLAG_GATEWAY | VERIFY_CERT_FLAG_LEGACY` and the same system
+trust store. Gateway certificates are infrastructure trust only: they never
+prompt and are not stored in the target persistent trust store. An untrusted,
+expired, mismatched or unexpected host/port/flag gateway certificate fails
+closed before any target connection. The target RDP certificate inside the
+gateway tunnel retains the target host/server-name policy below.
 
 Strict mode rejects failed validation. The native check refuses expired and
 not-yet-valid certificates before any prompt or trust lookup, so those
@@ -118,7 +192,8 @@ The worker installs the pinned WinPR callback appender once for its single
 session and maps the root level and filters through `WLog_SetLogLevel` and
 `WLog_AddStringLogFilters`. Records are written to private worker stderr as
 `BRIDGE_LOG:<LEVEL>:<text>` only after native redaction. The native redactor
-removes exact configured RDP password and proxy credential bytes, truncates from
+removes exact configured RDP password, proxy credentials and gateway
+password/access-token bytes, truncates from
 known secret-bearing key separators (case-insensitive with optional whitespace
 or quote before `=`/`:`), replaces control/non-ASCII bytes and caps text at 512
 bytes. Redaction is bounded best-effort, not a complete secret classifier; enable

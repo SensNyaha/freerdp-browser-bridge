@@ -115,10 +115,15 @@ pixels yet still trigger an upstream invalidation; that pinned behavior is
 tested historically, not represented as a successful decoded update. Iteration
 161 now refuses incomplete SPS before entering that upstream path.
 
-Real XRDP browser regression is recorded separately; it does not establish that
-XRDP negotiated GFX. A Windows/GFX server, AVC444/other compressed-codec fixtures,
-SPS/codec working-memory limits, actual server resize and the 30-minute desktop
-soak remain open.
+Real XRDP browser regression is recorded separately; [Iteration 522](ITERATION_522.md)
+supplies the named live profile matrix: Windows 10 classic-24 (no RDPGFX
+negotiation) and RDPGFX CAPVERSION_81/CAVIDEO-32, XRDP 0.9.21 classic fallback
+and XRDP 0.10.1 RDPGFX CAPVERSION_81/CAPROGRESSIVE+PLANAR, each with readable
+1080p text/first frame, cursor state/replay, resize/restoration and reattachment
+replay. AVC420 was not selected in these live profiles; AVC444/v2 remains
+disabled/unsupported; true scaled output, Windows Server profiles, SPS/codec
+working-memory limits, 30-minute desktop soak and performance budgets remain
+open.
 
 Successful worker DesktopResize now drops lazy encoders even when dimensions
 are unchanged, so a same-size graphics reset begins a fresh AVC IDR chain.

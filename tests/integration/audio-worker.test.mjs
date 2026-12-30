@@ -106,6 +106,85 @@ test('fake PCM peer: premature status, missing config barrier, replay, PTS gaps 
     });
   }
 });
+for (const [codec, peer] of [
+  ['pcm', 'fixture-audio-0'],
+  ['opus', 'fixture-audio-opus-reset'],
+])
+  test(`actual fixture ${codec} audio worker hard failure terminates the session and joins audio cleanup`, async () => {
+    const runtimeRoot = await mkdtemp(join(tmpdir(), 'bridge-audio-kill-'));
+    let observed;
+    let activeAudio = 0;
+    class FixtureWorker extends NativeSessionWorker {
+      createWorkerProcess(options) {
+        observed = new WorkerProcess(options);
+        return observed;
+      }
+      onAudio(listener) {
+        activeAudio++;
+        const unsubscribe = super.onAudio(listener);
+        let active = true;
+        return () => {
+          if (active) {
+            active = false;
+            activeAudio--;
+          }
+          unsubscribe();
+        };
+      }
+    }
+    const worker = new FixtureWorker({
+      workerPath: resolve(directory, peer + suffix),
+      runtimeRoot,
+      heartbeatIntervalMs: 60000,
+    });
+    const manager = new SessionManager({
+      shutdownTimeoutMs: 3000,
+      terminationTimeoutMs: 2000,
+      workerFactory: () => worker,
+    });
+    const principal = { id: `audio-kill-${codec}` };
+    try {
+      const created = manager.create(
+        configuration('valid', { audioOutput: codec }),
+        principal,
+        '127.0.0.1',
+      );
+      const lease = manager.attach(
+        created.sessionId,
+        manager.mintToken(created.sessionId, principal, 'media').token,
+        'media',
+      );
+      let packets = 0;
+      lease.onAudio((event) => {
+        if (event.type === 'packet') packets++;
+      });
+      await eventually(
+        () => manager.get(created.sessionId, principal).state === 'connected',
+      );
+      await eventually(() => packets >= 1);
+      assert.equal(activeAudio, 1);
+      assert.ok(Number.isInteger(observed.pid) && observed.pid > 0);
+      assert.equal(process.kill(observed.pid, 'SIGKILL'), true);
+      await eventually(
+        () => manager.get(created.sessionId, principal).state === 'failed',
+        5000,
+      );
+      assert.equal(
+        manager.get(created.sessionId, principal).error.code,
+        'WORKER_FAILED',
+      );
+      await eventually(() => activeAudio === 0, 5000);
+      await eventually(() => manager.statistics().active === 0, 5000);
+      assert.throws(() => lease.audio, { code: 'ATTACH_INVALID' });
+      await manager.shutdown();
+      assert.deepEqual(await readdir(runtimeRoot), []);
+    } finally {
+      await manager.shutdown();
+      assert.deepEqual(await readdir(runtimeRoot), []);
+      await rm(runtimeRoot, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
+
 test('fake PCM native adapter forwards opt-in source/config/samples and refuses legacy peers before connect', async () => {
   const runtimeRoot = await mkdtemp(join(tmpdir(), 'bridge-audio-public-'));
   const worker = new NativeSessionWorker({

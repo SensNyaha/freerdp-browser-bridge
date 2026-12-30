@@ -8,10 +8,11 @@ Windows/Linux проверены в [426](history/iterations/401-450.md#iteratio
 в [итерации 420](history/iterations/401-450.md#iteration-420) и [итерации 421](history/iterations/401-450.md#iteration-421);
 они не переименовываются в релизные архивы 0.2.1.
 
-Текущий согласованный npm-набор — **0.7.0**: десять точных архивов публичны,
-все четыре adapter проходят свежие Windows/Linux registry-only consumers.
-[Публикация](RELEASE_0_7_0.md#public-delivery). Ниже обычная установка использует этот набор;
-первоначальная приёмка 0.2.1 выше сохранена как история.
+Текущий согласованный npm-набор — **0.8.0**: десять точных архивов публичны
+(latest 0.8.0, SRI и provenance metadata сверены); финальные hosted проверки
+проходят, а prepublication exact-archive consumers остаются отдельным evidence.
+[Публикация и приёмка](RELEASE_0_8_0.md#public-delivery). Ниже обычная установка
+использует этот набор; первоначальная приёмка 0.2.1 выше сохранена как история.
 
 ## Установка в приложении
 
@@ -25,14 +26,14 @@ CMake, compiler, system FreeRDP или сетевой `postinstall`. Node.js и 
 | `@freerdp-bridge/runtime-linux-x64-gnu` | Linux x64 с glibc; worker, IPC-only addon, process query, private DSOs, notices |
 | `@freerdp-bridge/runtime-win32-x64` | Windows x64; worker, private directory/resource helper, DLL/CRT, notices |
 
-Для опубликованного 0.5.0 выберите одну команду под ОС сервера:
+Для опубликованного 0.8.0 выберите одну команду под ОС сервера:
 
 ```sh
 # Linux x64 / glibc
-npm install fastify@5.12.5 @freerdp-bridge/fastify@0.7.0 @freerdp-bridge/runtime-linux-x64-gnu@0.7.0
+npm install fastify@5.12.5 @freerdp-bridge/fastify@0.8.0 @freerdp-bridge/runtime-linux-x64-gnu@0.8.0
 
 # Windows x64
-npm install fastify@5.12.5 @freerdp-bridge/fastify@0.7.0 @freerdp-bridge/runtime-win32-x64@0.7.0
+npm install fastify@5.12.5 @freerdp-bridge/fastify@0.8.0 @freerdp-bridge/runtime-win32-x64@0.8.0
 ```
 
 Для ещё неопубликованного development-снимка установите соответствующие локальные

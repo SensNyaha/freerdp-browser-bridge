@@ -136,9 +136,12 @@ std::vector<std::uint8_t> build_payload(const char *transport) {
   extensions |= 32 | 64 | 16384; // Performance/IP settings and private verified TLS peer identity.
   extensions |= 2097152 | 4194304; // Explicit HTTP CONNECT/SOCKS5 and IPv6 literals.
   extensions |= 8388608; // Separate proxy credentials over private IPC.
+  extensions |= 268435456; // Explicit RDP Gateway route and gateway credentials over private IPC.
+  extensions |= 536870912; // Privileged restricted-admin / pass-the-hash target auth over private IPC.
   extensions |= 16777216 | 33554432; // Explicit OpenSSL TLS security level and certificate server name.
   extensions |= 67108864; // Certificate validity window is checked before any prompt.
   extensions |= 134217728; // Per-session redacted FreeRDP diagnostic logging.
+  extensions |= 1073741824; // Bounded private dirty-revision wakeup before capture.
 #ifdef BRIDGE_HOST_SERIAL_PORTS
   extensions |= 131072 | 524288 | 1048576;
 #endif
@@ -172,6 +175,18 @@ std::vector<std::uint8_t> build_payload(const char *transport) {
     append_be(bytes, 1, 2);
     append_be(bytes, 0, 2);
     append_be(bytes, extensions, 4);
+  }
+  unsigned extensions2 = 0;
+#ifdef BRIDGE_HOST_DRIVES
+  extensions2 |= 1; // Host-drive descriptors (CONFIGURE schema 24).
+#endif
+  if (extensions2) {
+    // Optional schema-2 extension; old Node readers reject it and must upgrade
+    // together with this worker, while new Node refuses host drives on workers
+    // that omit it before CONFIGURE/SECRET.
+    append_be(bytes, 2, 2);
+    append_be(bytes, 0, 2);
+    append_be(bytes, extensions2, 4);
   }
   return bytes;
 }
@@ -474,6 +489,10 @@ int run(bool owned_runtime, int packet_fd = -1) {
           // Stable refusal code; no path, alias or driver bytes cross IPC.
           error(header.request_id, 12);
           return 2;
+        } catch (const bridge::DeviceConfigurationError &) {
+          // Unsupported or inaccessible host device; no alias or identifier crosses IPC.
+          error(header.request_id, 12);
+          return 2;
         }
         send({Kind::configure_ack, header.request_id, {}});
       } else if (header.kind == Kind::secret && ready) {
@@ -586,11 +605,16 @@ int main(int argc, char **argv) {
 #if defined(BRIDGE_WITH_FREERDP) && (defined(_WIN32) || defined(__linux__)) && defined(CHANNEL_RDPDR_CLIENT) && defined(CHANNEL_DRIVE_CLIENT) && defined(CHANNEL_RDPSND_CLIENT)
                  "\"managedDrives\":true,"
                  "\"xrdpLegacyDelete\":true,"
+#ifdef BRIDGE_HOST_DRIVES
+                 "\"hostDrives\":true,"
+#endif
 #endif
 #ifdef BRIDGE_WITH_FREERDP
                  "\"rdpProxy\":true,"
                  "\"rdpProxyIpv6\":true,"
                  "\"rdpProxyAuth\":true,"
+                 "\"rdpGateway\":true,"
+                 "\"rdpRestrictedAdmin\":true,"
                  "\"rdpTlsSecurityLevel\":true,"
                  "\"rdpServerName\":true,"
                  "\"certificateValidity\":true,"
@@ -617,6 +641,7 @@ int main(int argc, char **argv) {
                  "\"touchInput\":false,"
 #endif
                  "\"pipelineStats\":true,\"cursor\":true,\"videoQuality\":true,"
+                 "\"mediaDirtyNotify\":true,"
 #ifdef CHANNEL_DISP_CLIENT
                  "\"displayControl\":true,\"freeRdpLogging\":true},"
 #else

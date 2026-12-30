@@ -29,6 +29,7 @@ const {
 } = viewerMediaOptions(process.argv[4]);
 const qualityTest = process.argv[4] === '--quality-test';
 const resizeTest = process.argv[4] === '--resize-test';
+const resizeLoopTest = process.argv[4] === '--resize-loop-test';
 const soakTest = process.argv[4] === '--soak-test';
 const ownedHeldLossTest = process.argv[4] === '--owned-held-loss-test';
 const transportLossTest =
@@ -56,6 +57,7 @@ if (
     !manual &&
     !qualityTest &&
     !resizeTest &&
+    !resizeLoopTest &&
     !soakTest &&
     !transportLossTest &&
     !touchInventory &&
@@ -187,17 +189,20 @@ nativeWorker.onCursor((cursor) => {
 });
 const deliverInput = nativeWorker.sendInput.bind(nativeWorker);
 let inputMoves = 0;
+let inputWheels = 0;
 let inputResets = 0;
 nativeWorker.sendInput = async (event) => {
   if (
     !manual &&
     !ownedPointerTest &&
     !ownedHeldLossTest &&
+    !(resizeLoopTest && event.type === 'wheel') &&
     !['move', 'reset'].includes(event.type)
   )
     throw new Error('LAB_READ_ONLY_INPUT');
   await deliverInput(event);
   if (event.type === 'move') inputMoves++;
+  else if (event.type === 'wheel') inputWheels++;
   else if (event.type === 'reset') inputResets++;
 };
 let audioResetRequests = 0;
@@ -295,6 +300,7 @@ let sessionId;
 let page;
 let phase = 'create';
 const resizeEvidence = [];
+let resizeLoopEvidence;
 let soakEvidence;
 let failureEvidence;
 let transportEvidence;
@@ -353,7 +359,7 @@ try {
       display: {
         width: 1920,
         height: 1080,
-        dynamicResolution: resizeTest || soakTest || manual,
+        dynamicResolution: resizeTest || resizeLoopTest || soakTest || manual,
       },
       input: { touch: manual || touchInventory },
       ...(manualSource
@@ -844,12 +850,41 @@ try {
       if (!soakEvidence.workerMemoryBudgetPassed)
         throw new Error('LAB_SOAK_MEMORY_BUDGET_FAILED');
     }
-    if (resizeTest || soakTest) {
-      for (const [width, height] of [
-        [1280, 720],
-        [1920, 1080],
-      ]) {
+    if (resizeTest || resizeLoopTest || soakTest) {
+      const resizeSizes = resizeLoopTest
+        ? [
+            [1280, 720],
+            [1600, 900],
+            [1920, 1080],
+            [1280, 720],
+            [1600, 900],
+            [1920, 1080],
+          ]
+        : [
+            [1280, 720],
+            [1920, 1080],
+          ];
+      let lastGeneration = await page.evaluate(
+        () => window.bridgeViewer.stats.displayGeneration,
+      );
+      const loopPeak = {
+        maxQueuedFrames: 0,
+        maxQueuedBytes: 0,
+        maxDecoderQueue: 0,
+        maxBufferedBytes: 0,
+        maxWorkerResidentBytes: 0,
+        maxNodeResidentBytes: 0,
+      };
+      for (const [width, height] of resizeSizes) {
         phase = 'resize-' + width;
+        if (resizeLoopTest) {
+          await page.locator('#desktop').focus();
+          const box = await page.locator('#desktop').boundingBox();
+          if (!box) throw new Error('LAB_RESIZE_VIEW_UNAVAILABLE');
+          await page.mouse.move(box.x + 120, box.y + 120);
+          await page.mouse.wheel(0, 120);
+          await delay(30);
+        }
         const before = await page.evaluate(() => window.bridgeViewer.stats);
         restoreNeeded = true;
         const result = await page.evaluate(
@@ -887,9 +922,73 @@ try {
           after.closed ||
           after.error ||
           after.configurations <= before.configurations ||
-          (mode !== 'jpeg' && after.keyframes <= before.keyframes)
+          (mode !== 'jpeg' && after.keyframes <= before.keyframes) ||
+          (resizeLoopTest &&
+            BigInt(after.displayGeneration) <= BigInt(lastGeneration))
         )
           throw new Error('LAB_RESIZE_DISCONTINUITY_FAILED');
+        lastGeneration = after.displayGeneration;
+        let resources;
+        if (resizeLoopTest) {
+          await page.mouse.move(
+            (await page.locator('#desktop').boundingBox()).x + 180,
+            (await page.locator('#desktop').boundingBox()).y + 180,
+          );
+          await page.mouse.wheel(0, -120);
+          await delay(50);
+          const sampled = await page.evaluate(() => window.bridgeViewer.stats);
+          const workerResidentBytes = await windowsWorkerResidentBytes(
+            nativeWorker.pid,
+            options.workerPath,
+          );
+          const nodeResidentBytes = process.memoryUsage().rss;
+          if (
+            sampled.closed ||
+            sampled.error ||
+            sampled.queuedFrames > 5 ||
+            sampled.queuedBytes > 8 * 1024 * 1024 + 8192 ||
+            sampled.decoderQueueSize > 1 ||
+            sampled.mediaBufferedBytes > 16384 ||
+            !Number.isSafeInteger(workerResidentBytes) ||
+            workerResidentBytes <= 0 ||
+            workerResidentBytes > 256 * 1024 * 1024 ||
+            !Number.isSafeInteger(nodeResidentBytes) ||
+            nodeResidentBytes <= 0
+          )
+            throw new Error('LAB_RESIZE_RESOURCES_FAILED');
+          loopPeak.maxQueuedFrames = Math.max(
+            loopPeak.maxQueuedFrames,
+            sampled.queuedFrames,
+          );
+          loopPeak.maxQueuedBytes = Math.max(
+            loopPeak.maxQueuedBytes,
+            sampled.queuedBytes,
+          );
+          loopPeak.maxDecoderQueue = Math.max(
+            loopPeak.maxDecoderQueue,
+            sampled.decoderQueueSize,
+          );
+          loopPeak.maxBufferedBytes = Math.max(
+            loopPeak.maxBufferedBytes,
+            sampled.mediaBufferedBytes,
+          );
+          loopPeak.maxWorkerResidentBytes = Math.max(
+            loopPeak.maxWorkerResidentBytes,
+            workerResidentBytes,
+          );
+          loopPeak.maxNodeResidentBytes = Math.max(
+            loopPeak.maxNodeResidentBytes,
+            nodeResidentBytes,
+          );
+          resources = {
+            queuedFrames: sampled.queuedFrames,
+            queuedBytes: sampled.queuedBytes,
+            decoderQueueSize: sampled.decoderQueueSize,
+            mediaBufferedBytes: sampled.mediaBufferedBytes,
+            workerResidentBytes,
+            nodeResidentBytes,
+          };
+        }
         resizeEvidence.push({
           width,
           height,
@@ -897,9 +996,16 @@ try {
           configurations: after.configurations,
           keyframes: after.keyframes,
           hasImage: true,
+          ...(resources ? { resources } : {}),
         });
         if (width === 1920) restoreNeeded = false;
       }
+      if (resizeLoopTest)
+        resizeLoopEvidence = {
+          cycles: resizeEvidence.length,
+          inputWheels,
+          ...loopPeak,
+        };
       const unchanged = await page.evaluate(() =>
         window.bridgeViewer.resize(1920, 1080),
       );
@@ -1130,7 +1236,7 @@ try {
         throw new Error('LAB_MICROPHONE_REPLAY_FAILED');
     }
     if (
-      (resizeTest || soakTest) &&
+      (resizeTest || resizeLoopTest || soakTest) &&
       !(await page.evaluate(() => {
         const value = window.bridgeViewer.stats;
         return (
@@ -1181,9 +1287,10 @@ try {
         ...(touchInventory
           ? { touchEvidence, touchReplayed: true, remoteTouchSent: false }
           : {}),
-        ...(resizeTest || soakTest
+        ...(resizeTest || resizeLoopTest || soakTest
           ? { resizeEvidence, displayReplayed: true }
           : {}),
+        ...(resizeLoopEvidence ? { resizeLoopEvidence } : {}),
         ...(soakTest ? { soakEvidence } : {}),
         pipeline,
         ...(qualityTest
@@ -1191,6 +1298,7 @@ try {
           : {}),
         mediaMetricsArtifact,
         inputMoves,
+        inputWheels,
         inputResets,
       }),
     );

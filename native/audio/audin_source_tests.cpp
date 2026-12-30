@@ -7,10 +7,10 @@
 
 using namespace bridge::audio;
 namespace {
-AUDIO_FORMAT format(UINT16 channels = 2) {
+AUDIO_FORMAT format(UINT16 channels = 2, UINT32 rate = 48000) {
   AUDIO_FORMAT value{};
   value.wFormatTag = WAVE_FORMAT_PCM;
-  value.nSamplesPerSec = 48000;
+  value.nSamplesPerSec = rate;
   value.nChannels = channels;
   value.wBitsPerSample = 16;
   value.nBlockAlign = static_cast<UINT16>(channels * 2);
@@ -124,11 +124,12 @@ TEST_CASE("Public AUDIN virtual source validates pinned device format and callba
   REQUIRE(device.Open(&device, Receiver::receive, &receiver) != CHANNEL_RC_OK);
   REQUIRE_FALSE(device.FormatSupported(&device, nullptr));
   REQUIRE(device.SetFormat(&device, nullptr, 960) != CHANNEL_RC_OK);
-  for (const auto channels : {UINT16{1}, UINT16{2}}) {
-    const auto pcm = format(channels);
-    REQUIRE(device.FormatSupported(&device, &pcm));
-    REQUIRE(device.SetFormat(&device, &pcm, 960) == CHANNEL_RC_OK);
-  }
+  for (const auto rate : {UINT32{48000}, UINT32{44100}})
+    for (const auto channels : {UINT16{1}, UINT16{2}}) {
+      const auto pcm = format(channels, rate);
+      REQUIRE(device.FormatSupported(&device, &pcm));
+      REQUIRE(device.SetFormat(&device, &pcm, 960) == CHANNEL_RC_OK);
+    }
   auto invalid = format();
   invalid.nAvgBytesPerSec++;
   REQUIRE_FALSE(device.FormatSupported(&device, &invalid));
@@ -147,7 +148,7 @@ TEST_CASE("Public AUDIN virtual source validates pinned device format and callba
   REQUIRE_FALSE(device.FormatSupported(&device, &invalid));
   REQUIRE(device.SetFormat(&device, &invalid, 960) != CHANNEL_RC_OK);
   invalid = format();
-  invalid.nSamplesPerSec = 44100;
+  invalid.nSamplesPerSec = 32000;
   REQUIRE_FALSE(device.FormatSupported(&device, &invalid));
   REQUIRE(device.SetFormat(&device, &invalid, 960) != CHANNEL_RC_OK);
   invalid = format();
@@ -330,4 +331,45 @@ TEST_CASE(
   REQUIRE(device.SetFormat(&device, &pcm, 960) != CHANNEL_RC_OK);
   REQUIRE_FALSE(source.stats()->opened);
   REQUIRE(source.pump() == AudinPumpStatus::inactive);
+}
+
+TEST_CASE("Public AUDIN accepts 44.1 kHz PCM and projects negotiated channel count") {
+  for (const auto channels : {UINT16{1}, UINT16{2}}) {
+    AudinSource source;
+    auto &device = source.device();
+    Receiver receiver;
+    const auto pcm = format(channels, 44100);
+    REQUIRE(device.FormatSupported(&device, &pcm));
+    REQUIRE(device.SetFormat(&device, &pcm, 882) == CHANNEL_RC_OK);
+    REQUIRE(device.Open(&device, Receiver::receive, &receiver) == CHANNEL_RC_OK);
+    const auto samples = input();
+    REQUIRE(source.submit({1, 0, true, samples}) == CaptureStatus::accepted);
+    REQUIRE(source.submit({1, 20000, false, samples}) == CaptureStatus::accepted);
+    REQUIRE(source.pump() == AudinPumpStatus::delivered);
+    REQUIRE(receiver.calls == 1);
+    REQUIRE(receiver.format.wFormatTag == WAVE_FORMAT_PCM);
+    REQUIRE(receiver.format.nSamplesPerSec == 44100);
+    REQUIRE(receiver.format.nChannels == channels);
+    REQUIRE(receiver.format.wBitsPerSample == 16);
+    REQUIRE(receiver.format.nBlockAlign == channels * 2);
+    REQUIRE(receiver.format.nAvgBytesPerSec == 44100U * channels * 2);
+    REQUIRE(receiver.bytes.size() == 882U * channels * 2);
+    for (std::size_t i = 0; i < 882; ++i) {
+      const auto at = i * channels * 2;
+      if (channels == 1) {
+        const auto value = static_cast<std::uint16_t>(receiver.bytes[at] |
+                                                      (receiver.bytes[at + 1] << 8));
+        REQUIRE(value == static_cast<std::uint16_t>(-2000));
+      } else {
+        const auto left = static_cast<std::uint16_t>(receiver.bytes[at] |
+                                                     (receiver.bytes[at + 1] << 8));
+        const auto right = static_cast<std::uint16_t>(receiver.bytes[at + 2] |
+                                                      (receiver.bytes[at + 3] << 8));
+        REQUIRE(left == static_cast<std::uint16_t>(-1000));
+        REQUIRE(right == static_cast<std::uint16_t>(-3000));
+      }
+    }
+    REQUIRE(device.Close(&device) == CHANNEL_RC_OK);
+    REQUIRE(source.retire());
+  }
 }

@@ -58,12 +58,14 @@ class ControlWorker extends EventEmitter {
     this.on('touch', listener);
     return () => this.off('touch', listener);
   }
-  async start(config, signal) {
+  async start(config, signal, policy) {
     this.started++;
     this.startedAt = Date.now();
     this.log.push(`${this.id}:start`);
     this.config = config;
+    this.startPolicy = policy;
     this.password = config.auth.password;
+    this.passwordHash = config.auth.passwordHash;
     this.proxyPassword = config.proxy?.password;
     this.sawReconnect = Object.hasOwn(config, 'reconnect');
     if (signal.aborted) throw new Error('aborted');
@@ -598,6 +600,106 @@ test('disabled reconnect is stripped and does not retry a transport failure', as
     assert.equal(workers.length, 1);
   } finally {
     await manager.shutdown();
+  }
+});
+
+test('reconnect permits a disabled gateway marker as a direct route', async () => {
+  const { manager, workers } = managerWith([{}, {}]);
+  try {
+    const created = manager.create(
+      baseConfig(
+        { enabled: true, maxAttempts: 1, delayMs: 0 },
+        { gateway: { enabled: false } },
+      ),
+      owner,
+      '127.0.0.1',
+    );
+    await eventually(() => state(manager, created.sessionId) === 'connected');
+    workers[0].emit('failure', 'RDP_DISCONNECTED');
+    await eventually(
+      () =>
+        workers.length === 2 &&
+        state(manager, created.sessionId) === 'connected',
+    );
+    assert.equal(workers[1].config.gateway.enabled, false);
+    assert.equal(workers[1].config.gateway.password, undefined);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test('manager accepts restricted-admin only with host policy and never reconnects it', async () => {
+  const hash = '0123456789abcdef0123456789abcdef';
+  const config = (auth) => ({
+    ...baseConfig(),
+    auth,
+    security: { protocol: 'auto', certificatePolicy: 'strict' },
+  });
+  const denied = managerWith([{}]);
+  try {
+    assert.throws(
+      () =>
+        denied.manager.create(
+          config({
+            username: 'user',
+            mode: 'restricted-admin',
+            password: 'synthetic-secret',
+          }),
+          owner,
+          '127.0.0.1',
+        ),
+      { code: 'INVALID_SESSION_CONFIG' },
+    );
+    assert.equal(denied.workers.length, 0);
+  } finally {
+    await denied.manager.shutdown();
+  }
+  const admitted = managerWith([{}], { restrictedAdmin: true });
+  try {
+    const created = admitted.manager.create(
+      config({
+        username: 'user',
+        mode: 'restricted-admin',
+        passwordHash: hash,
+      }),
+      owner,
+      '127.0.0.1',
+    );
+    await eventually(
+      () => state(admitted.manager, created.sessionId) === 'connected',
+    );
+    assert.equal(admitted.workers[0].config.auth.mode, 'restricted-admin');
+    assert.equal(admitted.workers[0].passwordHash, hash);
+    assert.deepEqual(admitted.workers[0].startPolicy, {
+      restrictedAdmin: true,
+    });
+  } finally {
+    await admitted.manager.shutdown();
+  }
+  const reconnect = managerWith([{}], { restrictedAdmin: true });
+  try {
+    assert.throws(
+      () =>
+        reconnect.manager.create(
+          baseConfig(
+            { enabled: true },
+            {
+              auth: {
+                username: 'user',
+                mode: 'restricted-admin',
+                password: 'synthetic-secret',
+              },
+              security: { protocol: 'auto', certificatePolicy: 'strict' },
+            },
+          ),
+          owner,
+          '127.0.0.1',
+        ),
+      { code: 'RDP_SETTING_NOT_IMPLEMENTED' },
+    );
+    assert.equal(reconnect.workers.length, 0);
+  } finally {
+    await reconnect.manager.shutdown();
   }
 });
 

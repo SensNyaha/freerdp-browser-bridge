@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   ConfigError,
   validateSessionConfig,
+  resolveGatewayRoute,
+  resolveSshJumpRoute,
   redactSecrets,
   resolveVideoQuality,
 } from '../../packages/config/dist/index.js';
@@ -129,6 +131,131 @@ test('unprivileged host/device/channel/TLS and restricted-admin settings are den
     );
 });
 
+test('restricted-admin and pass-the-hash require explicit privileged policy', () => {
+  const passwordConfig = {
+    ...base(),
+    auth: {
+      username: 'example',
+      mode: 'restricted-admin',
+      password: 'sentinel-PASSWORD',
+    },
+  };
+  const hash = '0123456789abcdef0123456789abcdef';
+  const hashConfig = {
+    ...base(),
+    auth: {
+      username: 'example',
+      domain: 'EXAMPLE',
+      mode: 'restricted-admin',
+      passwordHash: hash,
+    },
+  };
+  for (const config of [passwordConfig, hashConfig]) {
+    assert.throws(() => validateSessionConfig(config), ConfigError);
+    for (const policy of [
+      { restrictedAdmin: false },
+      { restrictedAdmin: 'true' },
+      { restrictedAdmin: 1 },
+      { restrictedAdmin: true, extra: true },
+    ])
+      assert.throws(() => validateSessionConfig(config, policy), ConfigError);
+    const admitted = validateSessionConfig(config, { restrictedAdmin: true });
+    assert.deepEqual(admitted, config);
+    assert.notEqual(admitted.auth, config.auth);
+    assert.equal(admitted.auth.password, config.auth.password);
+    assert.equal(admitted.auth.passwordHash, config.auth.passwordHash);
+  }
+  const nlaConfig = {
+    ...passwordConfig,
+    security: { protocol: 'nla' },
+  };
+  assert.deepEqual(
+    validateSessionConfig(nlaConfig, { restrictedAdmin: true }),
+    nlaConfig,
+  );
+  for (const invalid of [
+    {
+      ...base(),
+      auth: { ...base().auth, passwordHash: hash },
+    },
+    {
+      ...base(),
+      auth: { ...base().auth, mode: 'password', passwordHash: hash },
+    },
+    {
+      ...base(),
+      auth: {
+        username: 'example',
+        mode: 'restricted-admin',
+        password: 'sentinel-PASSWORD',
+        passwordHash: hash,
+      },
+    },
+    {
+      ...base(),
+      auth: {
+        mode: 'restricted-admin',
+        passwordHash: hash,
+      },
+    },
+    {
+      ...base(),
+      auth: { username: 'example', mode: 'restricted-admin' },
+    },
+    {
+      ...base(),
+      auth: { username: 'example', mode: 'restricted-admin', password: '' },
+    },
+    {
+      ...base(),
+      auth: {
+        username: 'example',
+        mode: 'restricted-admin',
+        passwordHash: hash.slice(1),
+      },
+    },
+    {
+      ...base(),
+      auth: {
+        username: 'example',
+        mode: 'restricted-admin',
+        passwordHash: hash + '0',
+      },
+    },
+    {
+      ...base(),
+      auth: {
+        username: 'example',
+        mode: 'restricted-admin',
+        passwordHash: 'z'.repeat(32),
+      },
+    },
+    {
+      ...base(),
+      auth: { username: 'example', mode: 'restricted-admin', password: 'x' },
+      security: { protocol: 'tls' },
+    },
+    {
+      ...base(),
+      auth: { username: 'example', mode: 'restricted-admin', password: 'x' },
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        useSameCredentials: true,
+      },
+    },
+    {
+      ...base(),
+      auth: { username: 'example', mode: 'restricted-admin', password: 'x' },
+      proxy: { type: 'http', host: 'proxy.example.test', port: 8080 },
+    },
+  ])
+    assert.throws(
+      () => validateSessionConfig(invalid, { restrictedAdmin: true }),
+      ConfigError,
+    );
+});
+
 test('idle session timeout accepts bounded milliseconds or null and rejects malformed values', () => {
   for (const idleSessionMs of [1000, 86400000, null]) {
     const value = { ...base(), timeouts: { idleSessionMs } };
@@ -140,6 +267,223 @@ test('idle session timeout accepts bounded milliseconds or null and rejects malf
       ConfigError,
     );
   }
+});
+
+test('gateway configuration validates route, credential modes and policy conflicts', () => {
+  const same = {
+    ...base(),
+    gateway: {
+      enabled: true,
+      host: 'gateway.example.test',
+      useSameCredentials: true,
+    },
+  };
+  assert.deepEqual(validateSessionConfig(same), same);
+  assert.deepEqual(resolveGatewayRoute(same), {
+    host: 'gateway.example.test',
+    port: 443,
+    transport: 'auto',
+    mode: 'same',
+  });
+  const separate = {
+    ...base(),
+    gateway: {
+      enabled: true,
+      host: 'gateway.example.test',
+      port: 8443,
+      transport: 'http',
+      useSameCredentials: false,
+      username: 'gateway-user',
+      domain: 'EXAMPLE',
+      password: 'gateway-secret-sentinel',
+    },
+  };
+  assert.deepEqual(validateSessionConfig(separate), separate);
+  assert.deepEqual(resolveGatewayRoute(separate), {
+    host: 'gateway.example.test',
+    port: 8443,
+    transport: 'http',
+    mode: 'separate',
+    username: 'gateway-user',
+    domain: 'EXAMPLE',
+  });
+  for (const host of ['127.0.0.1', '::1']) {
+    const token = {
+      ...base(),
+      gateway: {
+        enabled: true,
+        host,
+        transport: 'rpc',
+        accessToken: 'gateway-token-sentinel',
+      },
+    };
+    assert.deepEqual(validateSessionConfig(token), token);
+    assert.deepEqual(resolveGatewayRoute(token), {
+      host,
+      port: 443,
+      transport: 'rpc',
+      mode: 'access-token',
+    });
+  }
+  const disabled = { ...base(), gateway: { enabled: false } };
+  assert.deepEqual(validateSessionConfig(disabled), disabled);
+  assert.equal(resolveGatewayRoute(disabled), undefined);
+  assert.throws(
+    () =>
+      resolveGatewayRoute({
+        ...same,
+        gateway: { ...same.gateway, extra: true },
+      }),
+    ConfigError,
+  );
+  const invalid = [
+    { ...base(), gateway: { enabled: true, useSameCredentials: true } },
+    {
+      ...base(),
+      gateway: { enabled: true, host: 'bad..host', useSameCredentials: true },
+    },
+    {
+      ...base(),
+      gateway: { enabled: true, host: '[::1]', useSameCredentials: true },
+    },
+    {
+      ...base(),
+      gateway: { enabled: true, host: 'gateway.example.test' },
+    },
+    {
+      ...base(),
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        useSameCredentials: true,
+        username: 'gateway-user',
+      },
+    },
+    {
+      ...base(),
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        useSameCredentials: true,
+        accessToken: 'gateway-token-sentinel',
+      },
+    },
+    {
+      ...base(),
+      auth: { password: 'target-only' },
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        useSameCredentials: true,
+      },
+    },
+    {
+      ...base(),
+      auth: { username: 'target-user' },
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        useSameCredentials: true,
+      },
+    },
+    {
+      ...base(),
+      auth: { username: 'target-user', password: '' },
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        useSameCredentials: true,
+      },
+    },
+    {
+      ...base(),
+      gateway: { enabled: false, host: 'gateway.example.test' },
+    },
+    {
+      ...base(),
+      gateway: { enabled: false, username: 'gateway-user' },
+    },
+    {
+      ...base(),
+      gateway: { enabled: true, host: 'gateway.example.test', username: 'gw' },
+    },
+    {
+      ...base(),
+      gateway: { enabled: true, host: 'gateway.example.test', password: 'pw' },
+    },
+    {
+      ...base(),
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        username: 'gateway-user',
+        password: 'gateway-secret-sentinel',
+        accessToken: 'gateway-token-sentinel',
+      },
+    },
+    {
+      ...base(),
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        accessToken: 'gateway-token-sentinel',
+        domain: 'EXAMPLE',
+      },
+    },
+    {
+      ...base(),
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        accessToken: '',
+      },
+    },
+    {
+      ...base(),
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        username: 'gateway-user',
+        password: 'gateway-secret-sentinel',
+        domain: 'bad\0domain',
+      },
+    },
+    {
+      ...base(),
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        username: 'g'.repeat(257),
+        password: 'gateway-secret-sentinel',
+      },
+    },
+    {
+      ...base(),
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        useSameCredentials: false,
+        accessToken: 'gateway-token-sentinel',
+      },
+      proxy: { type: 'http', host: 'proxy.example.test', port: 8080 },
+    },
+    {
+      ...base(),
+      proxy: { type: 'http', host: 'proxy.example.test', port: 8080 },
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        useSameCredentials: true,
+      },
+    },
+  ];
+  for (const value of invalid)
+    assert.throws(
+      () => validateSessionConfig(value),
+      (error) =>
+        error instanceof ConfigError &&
+        !/sentinel|gateway\.example|gateway-user/.test(error.message),
+    );
 });
 
 test('explicit TLS security level and certificate server name are validated', () => {
@@ -236,6 +580,130 @@ test('FreeRDP diagnostic settings validate canonical level/filter grammar and cl
   ])
     assert.throws(
       () => validateSessionConfig({ ...base(), diagnostics }),
+      ConfigError,
+    );
+});
+
+test('SSH jump requires explicit host policy, route allowlist and strict host-key files', () => {
+  const config = {
+    ...base(),
+    ssh: { host: 'jump.example.internal', username: 'jump-user' },
+  };
+  const policy = {
+    sshJump: {
+      allowedTargets: [
+        { host: 'jump.example.internal', username: 'jump-user' },
+        { host: 'jump2.example.internal', port: 2222, username: 'other' },
+      ],
+      identityFile: '/host/keys/id_ed25519',
+      knownHostsFile: '/host/keys/known_hosts',
+    },
+  };
+  assert.throws(() => validateSessionConfig(config), ConfigError);
+  assert.throws(() => resolveSshJumpRoute(config), ConfigError);
+  assert.deepEqual(validateSessionConfig(config, policy), config);
+  assert.deepEqual(resolveSshJumpRoute(config, policy), {
+    host: 'jump.example.internal',
+    port: 22,
+    username: 'jump-user',
+    identityFile: '/host/keys/id_ed25519',
+    knownHostsFile: '/host/keys/known_hosts',
+  });
+  assert.deepEqual(
+    resolveSshJumpRoute(
+      {
+        ...base(),
+        ssh: { host: 'JUMP2.example.internal', port: 2222, username: 'other' },
+      },
+      policy,
+    )?.port,
+    2222,
+  );
+  for (const bad of [
+    {},
+    { ...policy, extra: true },
+    { sshJump: null },
+    { sshJump: { ...policy.sshJump, allowedTargets: [] } },
+    {
+      sshJump: {
+        ...policy.sshJump,
+        allowedTargets: [
+          { host: 'other.example.internal', username: 'jump-user' },
+        ],
+      },
+    },
+    {
+      sshJump: {
+        ...policy.sshJump,
+        allowedTargets: [
+          { host: 'jump.example.internal', port: 2222, username: 'jump-user' },
+        ],
+      },
+    },
+    { sshJump: { ...policy.sshJump, identityFile: '' } },
+    { sshJump: { ...policy.sshJump, knownHostsFile: 'bad\npath' } },
+    { sshJump: { ...policy.sshJump, sshExecutableArgs: ['ok', 1] } },
+    {
+      sshJump: {
+        ...policy.sshJump,
+        allowedTargets: [
+          { host: '-jump.example.internal', username: 'jump-user' },
+        ],
+      },
+    },
+    {
+      sshJump: {
+        ...policy.sshJump,
+        allowedTargets: [{ host: 'jump.example.internal', username: '-bad' }],
+      },
+    },
+    {
+      sshJump: {
+        ...policy.sshJump,
+        allowedTargets: [
+          { host: 'jump.example.internal', username: 'jump-user' },
+          { host: 'JUMP.example.internal', username: 'jump-user' },
+        ],
+      },
+    },
+  ])
+    assert.throws(() => validateSessionConfig(config, bad), ConfigError);
+  for (const route of [
+    {
+      ...config,
+      proxy: { type: 'http', host: 'proxy.example.test', port: 8080 },
+    },
+    {
+      ...config,
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        useSameCredentials: true,
+      },
+    },
+    { ...config, target: { ...config.target, preferIPv6: true } },
+    { ...config, target: { ...config.target, forceIpVersion: 4 } },
+    {
+      ...config,
+      ssh: { host: 'jump.example.internal', username: 'jump-user', port: 2222 },
+    },
+    {
+      ...config,
+      auth: {
+        username: 'example',
+        mode: 'restricted-admin',
+        password: 'sentinel-PASSWORD',
+      },
+    },
+  ])
+    assert.throws(
+      () =>
+        validateSessionConfig(
+          route,
+          route.auth?.mode === 'restricted-admin'
+            ? { ...policy, restrictedAdmin: true }
+            : policy,
+        ),
       ConfigError,
     );
 });

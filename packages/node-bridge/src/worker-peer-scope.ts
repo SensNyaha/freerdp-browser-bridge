@@ -92,7 +92,7 @@ export class WorkerPeerScope {
         domain.length > 256 ||
         (prefer !== undefined && typeof prefer !== 'boolean') ||
         (force !== undefined && force !== null && force !== 4 && force !== 6) ||
-        !['auto', 'password'].includes(authMode) ||
+        !['auto', 'password', 'restricted-admin'].includes(authMode) ||
         !['auto', 'nla', 'tls'].includes(protocol) ||
         !['strict', 'prompt'].includes(certificatePolicy) ||
         !['1.2', '1.3'].includes(minimumTls) ||
@@ -100,7 +100,7 @@ export class WorkerPeerScope {
           (!Number.isInteger(tlsSecurityLevel) ||
             tlsSecurityLevel < 0 ||
             tlsSecurityLevel > 5)) ||
-        Object.hasOwn(config, 'gateway') ||
+        (config.gateway !== undefined && config.gateway.enabled !== false) ||
         Object.hasOwn(config, 'proxy')
       )
         throw new HostPrinterCacheError();

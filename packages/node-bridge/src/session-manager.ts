@@ -66,6 +66,11 @@ import {
   type HostParallelOptions,
 } from './host-ports.js';
 import {
+  resolveHostDrivesPolicy,
+  selectHostDrives,
+  type HostDriveOptions,
+} from './host-drives.js';
+import {
   validateCursorState,
   validateDisplayState,
   validInputText,
@@ -80,8 +85,11 @@ import {
 import {
   ConfigError,
   HostPortPolicyError,
+  validateSshJumpPolicy,
   validateSessionConfig,
   resolveVideoQuality,
+  type SessionConfigPolicy,
+  type SshJumpPolicy,
   type VideoQuality,
   type SessionCreate,
 } from '@freerdp-bridge/config';
@@ -439,15 +447,24 @@ export interface SessionWorker {
       parallel: PortActivity;
     }) => void;
   }): void;
+  bindHostDrives?(binding: {
+    drives: readonly import('./host-drives.js').SelectedHostDrive[];
+  }): void;
   /** True when the backend refuses expired/not-yet-valid certificates before prompting. */
   readonly certificateValidity?: boolean;
-  start(config: SessionCreate, signal: AbortSignal): Promise<void>;
+  start(
+    config: SessionCreate,
+    signal: AbortSignal,
+    policy?: SessionConfigPolicy,
+  ): Promise<void>;
   close(): Promise<void>;
   /** A returned promise resolves after forced termination/resource retirement. */
   terminate(): void | Promise<void>;
   onState(listener: (state: SessionState) => void): () => void;
   onFailure(listener: (code?: SessionErrorCode) => void): () => void;
   onCertificate?(listener: (prompt: CertificatePrompt) => void): () => void;
+  readonly mediaDirtyNotify?: boolean;
+  onMediaDirty?(listener: (revision: bigint) => void): () => void;
   onCursor?(listener: (cursor: CursorState) => void): () => void;
   onDisplay?(listener: (display: DisplayState) => void): () => void;
   onTouch?(listener: (touch: TouchState) => void): () => void;
@@ -509,6 +526,8 @@ export interface SessionManagerOptions {
   hostSerial?: HostSerialOptions;
   /** Trusted bridge-host parallel port bindings; session requests select aliases only. */
   hostParallel?: HostParallelOptions;
+  /** Trusted bridge-host drive/volume bindings; session requests select aliases only. */
+  hostDrives?: HostDriveOptions;
   /** Trusted host sink for port policy decisions and worker activity totals. */
   hostPortAudit?: (event: HostPortAuditEvent) => void | Promise<void>;
   /** Trusted host sink for bounded native-redacted worker logs tagged by session ID. */
@@ -517,6 +536,10 @@ export interface SessionManagerOptions {
   browserSpool?: BrowserSpoolOptions;
   /** Trusted host opt-in for explicit certificate persistence/removal. */
   certificateTrust?: CertificateTrustStore;
+  /** Explicit privileged opt-in for restricted-admin / pass-the-hash target auth. */
+  restrictedAdmin?: boolean;
+  /** Explicit host transport policy for Node-managed SSH jump tunneling. */
+  sshJump?: SshJumpPolicy;
   workerFactory?: (limits: Readonly<SessionWorkerLimits>) => SessionWorker;
   maxSessions?: number;
   maxPerPrincipal?: number;
@@ -566,6 +589,7 @@ type Entry = {
   audioEnabled: boolean;
   audio?: SessionAudioSource;
   audioListener?: { lease: symbol; sink: (event: SessionAudioEvent) => void };
+  mediaDirtyListener?: { lease: symbol; sink: (revision: bigint) => void };
   audioReset?: symbol;
   microphoneEnabled: boolean;
   microphoneCodec?: 'pcm' | 'opus';
@@ -699,16 +723,21 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       | 'hostPrinters'
       | 'hostSerial'
       | 'hostParallel'
+      | 'hostDrives'
       | 'hostPortAudit'
       | 'onFreeRdpLog'
       | 'browserSpool'
       | 'certificateTrust'
+      | 'restrictedAdmin'
+      | 'sshJump'
     >
   >;
   private readonly factory: SessionManagerOptions['workerFactory'];
   private readonly hostPortAudit: SessionManagerOptions['hostPortAudit'];
   private readonly freeRdpLog: SessionManagerOptions['onFreeRdpLog'];
   private readonly certificateTrust: CertificateTrustStore | undefined;
+  private readonly restrictedAdminPolicy: boolean | undefined;
+  private readonly sshJumpPolicy: SshJumpPolicy | undefined;
   private readonly filesPolicy: ManagedFilesPolicy | undefined;
   private readonly spoolPolicy?: HostPrintersPolicy;
   private readonly spoolClients?: HostPrinterClientRegistry;
@@ -720,6 +749,9 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
     | undefined;
   private readonly hostParallelPolicy:
     | readonly import('@freerdp-bridge/protocol').HostParallelDescriptor[]
+    | undefined;
+  private readonly hostDrivePolicy:
+    | readonly import('@freerdp-bridge/protocol').HostDriveDescriptor[]
     | undefined;
   private readonly sweep: NodeJS.Timeout;
   private stopping = false;
@@ -750,6 +782,19 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
     )
       throw new TypeError('Invalid certificate trust store');
     this.certificateTrust = trust;
+    if (
+      options.restrictedAdmin !== undefined &&
+      typeof options.restrictedAdmin !== 'boolean'
+    )
+      throw new TypeError('Invalid restricted admin policy');
+    this.restrictedAdminPolicy = options.restrictedAdmin;
+    if (options.sshJump !== undefined) {
+      try {
+        this.sshJumpPolicy = validateSshJumpPolicy(options.sshJump);
+      } catch {
+        throw new TypeError('Invalid SSH jump policy');
+      }
+    } else this.sshJumpPolicy = undefined;
     this.filesPolicy =
       options.files === undefined
         ? undefined
@@ -781,6 +826,10 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
       options.hostParallel === undefined
         ? undefined
         : resolveHostParallelPolicy(options.hostParallel);
+    this.hostDrivePolicy =
+      options.hostDrives === undefined
+        ? undefined
+        : resolveHostDrivesPolicy(options.hostDrives);
     this.options = {
       maxSessions: options.maxSessions ?? 32,
       maxPerPrincipal: options.maxPerPrincipal ?? 4,
@@ -911,6 +960,44 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
     }
   }
 
+  private sessionConfigPolicy(): SessionConfigPolicy | undefined {
+    const policy: SessionConfigPolicy = {
+      ...(this.hostPrinterPolicy
+        ? {
+            hostPrinterNames: this.hostPrinterPolicy.allow.map(
+              (binding) => binding.name,
+            ),
+          }
+        : {}),
+      ...(this.hostSerialPolicy
+        ? {
+            hostSerialNames: this.hostSerialPolicy.map(
+              (binding) => binding.name,
+            ),
+          }
+        : {}),
+      ...(this.hostParallelPolicy
+        ? {
+            hostParallelNames: this.hostParallelPolicy.map(
+              (binding) => binding.name,
+            ),
+          }
+        : {}),
+      ...(this.hostDrivePolicy
+        ? {
+            hostDriveNames: this.hostDrivePolicy.map((binding) => binding.name),
+          }
+        : {}),
+      ...(this.restrictedAdminPolicy !== undefined
+        ? { restrictedAdmin: this.restrictedAdminPolicy }
+        : {}),
+      ...(this.sshJumpPolicy !== undefined
+        ? { sshJump: this.sshJumpPolicy }
+        : {}),
+    };
+    return Object.keys(policy).length ? policy : undefined;
+  }
+
   create(
     value: unknown,
     principal: Principal,
@@ -923,36 +1010,7 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
         throw new SessionError('AUTH_REQUIRED');
       this.rate('principal:' + owner);
       this.rate('ip:' + remoteAddress);
-      const config = validateSessionConfig(
-        value,
-        this.hostPrinterPolicy ||
-          this.hostSerialPolicy ||
-          this.hostParallelPolicy
-          ? {
-              ...(this.hostPrinterPolicy
-                ? {
-                    hostPrinterNames: this.hostPrinterPolicy.allow.map(
-                      (binding) => binding.name,
-                    ),
-                  }
-                : {}),
-              ...(this.hostSerialPolicy
-                ? {
-                    hostSerialNames: this.hostSerialPolicy.map(
-                      (binding) => binding.name,
-                    ),
-                  }
-                : {}),
-              ...(this.hostParallelPolicy
-                ? {
-                    hostParallelNames: this.hostParallelPolicy.map(
-                      (binding) => binding.name,
-                    ),
-                  }
-                : {}),
-            }
-          : undefined,
-      );
+      const config = validateSessionConfig(value, this.sessionConfigPolicy());
       const reconnectPolicy = resolveReconnectPolicy(config.reconnect);
       delete config.reconnect;
       const idleSessionMs = resolveIdleSessionTimeout(
@@ -1003,14 +1061,18 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
         config,
         this.hostParallelPolicy,
       );
+      const hostDriveSelection = selectHostDrives(config, this.hostDrivePolicy);
       if (
         reconnectPolicy &&
-        (config.gateway !== undefined ||
+        (config.gateway?.enabled === true ||
+          config.auth.mode === 'restricted-admin' ||
+          config.auth.passwordHash !== undefined ||
           filesPolicy !== undefined ||
           spool !== undefined ||
           printerSelection !== undefined ||
           Boolean(serialSelection?.length) ||
           Boolean(parallelSelection?.length) ||
+          Boolean(hostDriveSelection?.length) ||
           reconnectHasStatefulChannels(config))
       )
         throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
@@ -1167,6 +1229,30 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
         });
         try {
           worker.bindHostPorts(binding);
+        } catch {
+          try {
+            const result = worker.terminate();
+            if (result && typeof result.then === 'function')
+              void Promise.resolve(result).catch(() => {});
+          } catch {
+            /* Preserve the fixed refusal if an unstarted backend also faults. */
+          }
+          throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+        }
+      }
+      if (hostDriveSelection?.length) {
+        if (typeof worker.bindHostDrives !== 'function') {
+          try {
+            const result = worker.terminate();
+            if (result && typeof result.then === 'function')
+              void Promise.resolve(result).catch(() => {});
+          } catch {
+            /* A never-started worker has no session authority to retain. */
+          }
+          throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+        }
+        try {
+          worker.bindHostDrives(Object.freeze({ drives: hostDriveSelection }));
         } catch {
           try {
             const result = worker.terminate();
@@ -1731,6 +1817,12 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
           this.fail(entry, 'RDP_SETTING_NOT_IMPLEMENTED');
           throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
         }
+        if (worker.onMediaDirty)
+          entry.unsubscribers.push(
+            worker.onMediaDirty((revision) => {
+              this.relayMediaDirty(entry, revision);
+            }),
+          );
         if (worker.onAudio)
           entry.unsubscribers.push(
             worker.onAudio((event) => {
@@ -1806,7 +1898,11 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
           if (!entry.abort.signal.aborted) {
             if (this.startupExpired(entry))
               throw new SessionError('WORKER_START_TIMEOUT');
-            return entry.worker.start(config, entry.abort.signal);
+            return entry.worker.start(
+              config,
+              entry.abort.signal,
+              this.sessionConfigPolicy(),
+            );
           }
         }),
         new Promise<never>((_, reject) => {
@@ -2556,6 +2652,29 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
           this.handleTouch(entry, touch);
         }),
       );
+    if (worker.onMediaDirty)
+      entry.unsubscribers.push(
+        worker.onMediaDirty((revision) => {
+          if (!active()) return;
+          this.relayMediaDirty(entry, revision);
+        }),
+      );
+  }
+  private relayMediaDirty(entry: Entry, revision: bigint): void {
+    if (
+      entry.released ||
+      terminal(entry.snapshot.state) ||
+      entry.snapshot.state !== 'connected'
+    )
+      return;
+    const subscriber = entry.mediaDirtyListener;
+    if (!subscriber || entry.attachments.get('media') !== subscriber.lease)
+      return;
+    try {
+      subscriber.sink(revision);
+    } catch {
+      this.fail(entry, 'WORKER_INVALID_STATE');
+    }
   }
   private fail(entry: Entry, code: SessionErrorCode): void {
     if (terminal(entry.snapshot.state)) return;
@@ -2569,6 +2688,7 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
     delete entry.touch;
     delete entry.audio;
     delete entry.audioListener;
+    delete entry.mediaDirtyListener;
     entry.abort.abort();
     this.totals.failed++;
     this.transition(entry, 'failed');
@@ -2608,6 +2728,7 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
     delete entry.touch;
     delete entry.audio;
     delete entry.audioListener;
+    delete entry.mediaDirtyListener;
     for (const unsubscribe of entry.unsubscribers.splice(0)) {
       try {
         unsubscribe();
@@ -2765,6 +2886,7 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
     readonly audio: SessionAudioSnapshot | undefined;
     readonly audioFailed: boolean;
     onAudio: (listener: (event: SessionAudioEvent) => void) => () => void;
+    onMediaDirty?: (listener: (revision: bigint) => void) => () => void;
     resetAudio: (expectedEpoch: bigint) => Promise<AudioResetResult>;
     readonly microphone: MicrophoneState | undefined;
     readonly microphoneCodec: 'pcm' | 'opus';
@@ -3144,6 +3266,32 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
           if (entry.audioListener === registration) delete entry.audioListener;
         };
       },
+      ...(entry.worker.mediaDirtyNotify === true &&
+      typeof entry.worker.onMediaDirty === 'function'
+        ? {
+            onMediaDirty: (listener: (revision: bigint) => void) => {
+              requireAudioLease();
+              if (typeof listener !== 'function' || entry.mediaDirtyListener)
+                throw new SessionError('MEDIA_FAILED');
+              const registration = {
+                lease,
+                sink: (revision: bigint) => {
+                  try {
+                    listener(revision);
+                  } catch {
+                    if (entry.mediaDirtyListener === registration)
+                      delete entry.mediaDirtyListener;
+                  }
+                },
+              };
+              entry.mediaDirtyListener = registration;
+              return () => {
+                if (entry.mediaDirtyListener === registration)
+                  delete entry.mediaDirtyListener;
+              };
+            },
+          }
+        : {}),
       resizeDisplay: (request) =>
         this.resizeDisplay(entry, channel, lease, request),
       resetAudio: (expectedEpoch) =>
@@ -3318,6 +3466,8 @@ export class SessionManager extends EventEmitter<{ event: [SessionEvent] }> {
           }
           if (channel === 'media' && entry.audioListener?.lease === lease)
             delete entry.audioListener;
+          if (channel === 'media' && entry.mediaDirtyListener?.lease === lease)
+            delete entry.mediaDirtyListener;
           if (
             channel === 'control' &&
             entry.worker.sendInput &&

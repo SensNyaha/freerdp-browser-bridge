@@ -38,3 +38,17 @@ mono format change, 480/481/4,096/4,800 rational intervals and failed/throwing
 refusal writes. Samples are synthetic silence. Worker wakeup/poll integration,
 global CPU/deadline/resource acceptance, earlier core limits, browser permission /
 capture/resampling/Opus input and actual microphone/LAN/platform gates remain open.
+
+## Current update - iteration 546 (48/44.1 kHz worker profile)
+
+The named Windows Server 2022 AUDIN offer contained only PCM16 stereo 44100 Hz.
+The worker profile now offers consistent PCM16 mono/stereo at 48000 or 44100 Hz.
+The ingress minimum remains the 10 ms callback interval at the selected rate:
+480 frames at 48 kHz and 441 frames at 44.1 kHz; shorter Open requests still
+receive the checked HRESULT refusal and retain the negotiated table. The
+device/source accepts both rates, PcmCaptureSource maps each 960-frame 48 kHz
+browser packet to 882 44.1 kHz frames with a bounded streaming 147/160 linear
+resampler and 40 ms rate-scaled prebuffer, and CaptureCadence uses exact
+rational deadlines (48000: ticks=frames*125, multiplier 6; 44100:
+ticks=frames*10000, multiplier 441). Live named-profile evidence and remaining
+gates are recorded in [Iteration 546](ITERATION_546.md).

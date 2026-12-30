@@ -1,12 +1,16 @@
 # Standalone service and installers
 
-Standalone **0.7.0** is publicly released: ten exact npm packages, five GitHub
-Releases and MSI/DEB/RPM/ZIP/TGZ/source companions. All four fresh registry-only
-consumers pass on Windows and Linux. Final published DEB/RPM upgrades from 0.6.0
-pass on Astra 1.7.5 and RED OS 7.3; final hosted Windows/Ubuntu installation,
-upgrade/recovery/config retention and uninstall also pass.
-[Release acceptance and limits](RELEASE_0_7_0.md#public-delivery).
-[Download 0.7.0](https://github.com/SensNyaha/freerdp-browser-bridge/releases/tag/v0.7.0).
+Standalone **0.8.0** is publicly released: ten exact npm packages, five GitHub
+Releases and MSI/DEB/RPM/ZIP/TGZ/source companions. Final public hosted Windows
+Server 2025 and Ubuntu 24.04 builds, installed 0.7.0-to-0.8.0 upgrades,
+lifecycle checks and post-publication Windows MSI resource qualification pass.
+Final public DEB/RPM also pass installed 0.7.0-to-0.8.0 upgrades on Astra Linux
+1.7.5 and RED OS 7.3, with service-account inventory, native TLS, non-root
+service, crash recovery, configuration retention and uninstall. Fresh public
+registry-only consumers and prepublication exact-archive/candidate evidence are
+recorded separately in the release acceptance.
+[Release acceptance and limits](RELEASE_0_8_0.md#public-delivery).
+[Download 0.8.0](https://github.com/SensNyaha/freerdp-browser-bridge/releases/tag/v0.8.0).
 For ready-made distributions, start with the concise
 [installation and operations guide](STANDALONE_INSTALL.md).
 
@@ -59,10 +63,13 @@ and later, including an upgrade from 0.6.0. They use the distribution's private
 Node, unmodified entry point and automatic packaged runtime resolver, request
 at most three USB metadata records and verify the temporary runtime is empty
 after exit. Installed Linux runs it as `freerdp-bridge`, not root. Evidence
-retains only status/count, never device names. These checks pass the exact
+retains only status/count, never device names. These checks passed the exact
 public 0.7.0 portable/installed distributions, including Windows/Ubuntu hosted
-profiles and actual Astra/RED OS installed upgrades. Physical device operations
-and actual desktop RDP are outside these inventory/lifecycle fixtures.
+profiles and actual Astra/RED OS installed upgrades, the exact public 0.8.0
+portable/installed hosted Windows/Ubuntu profiles, and final public 0.8.0
+DEB/RPM installed upgrades on Astra/RED OS. Candidate 0.8.0 DEB/RPM evidence is
+retained as prepublication history. Physical device operations and actual
+desktop RDP are outside these inventory/lifecycle fixtures.
 
 User clarification, 2026-10-23: retain the standalone web server and installers;
 exclude a separate desktop GUI application. The service uses the browser

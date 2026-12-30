@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include "../compat/span.hpp"
 #include "../audio/capture_handoff.hpp"
 #include "../audio/microphone_opus_owner.hpp"
@@ -62,6 +63,7 @@
     defined(CHANNEL_RDPSND_CLIENT)
 // The bridge owns serial DEVICE callbacks. Parallel requires its own bit.
 #define BRIDGE_HOST_SERIAL_PORTS 1
+#define BRIDGE_HOST_DRIVES 1
 #ifdef __linux__
 #define BRIDGE_HOST_PARALLEL_PORTS 1
 #endif
@@ -83,6 +85,11 @@ enum class RdpError : std::uint16_t {
 class PortConfigurationError final : public std::exception {
 public:
   const char *what() const noexcept override { return "Host port configuration refused"; }
+};
+// A trusted host-device selection cannot be opened or is unsupported.
+class DeviceConfigurationError final : public std::exception {
+public:
+  const char *what() const noexcept override { return "Host device configuration refused"; }
 };
 // Trusted runtime construction only, never session JSON or peer-selected code.
 // Ordinary workers supply none until printer resource/platform gates pass.
@@ -201,7 +208,12 @@ class Connection {
   std::uint64_t printer_resource_after_sequence_ = 0;
   bool printer_resource_sample_requested_ = false;
   std::uint64_t frame_request_ = 0, requested_revision_ = 0;
+  std::chrono::steady_clock::time_point frame_request_at_{};
+  std::uint64_t last_frame_revision_ = 0;
+  bool media_seen_ = false, notify_outstanding_ = false;
   media::DirtyRegions dirty_;
+  std::chrono::steady_clock::time_point last_paint_at_{};
+  bool paint_time_valid_ = false;
   std::unique_ptr<media::Gfx> gfx_ = std::make_unique<media::Gfx>();
   display::Control display_;
   struct ResizeRequest {
@@ -242,6 +254,7 @@ class Connection {
   static BOOL pointer_position(rdpContext *context, UINT32 x, UINT32 y);
   bool send_input(const input::Event &event);
   void input_pending(bool ending = false);
+  void notify_dirty();
   void capture_pending(bool ending = false);
   void state(RdpState state, RdpError error = RdpError::none) noexcept;
   void run() noexcept;

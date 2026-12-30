@@ -1,14 +1,19 @@
 # Experimental keyboard and pointer input
 
 This implements part of SPECIFICATION.md §2.5 and supports the interactive desktop
-gate of Stage 4. Stage 5 remains open until keyboard layouts and mouse/wheel
-behavior are verified on a controlled remote desktop.
+gate of Stage 4. Stage 5 remains open until broader keyboard layouts/IME,
+physical hardware and touch behavior are verified on controlled remote desktops.
 
-A named Windows Notepad smoke now verifies committed Latin/Cyrillic/Japanese/
+A named Windows Notepad smoke verifies committed Latin/Cyrillic/Japanese/
 supplementary text, a small physical-key/modifier/reset case and fixed left
-click through actual application/CLIPRDR readback. Full layout/OS-IME, multiline,
-button/wheel/touch and broader physical/Windows disconnect-held-input gates
-remain open; target owned-XRDP release boundaries pass
+click through actual application/CLIPRDR readback. [Iteration 519](ITERATION_519.md)
+adds the named live owned-XRDP/GTK3 keyboard layout matrix using public
+physical scancodes and remote XKB layouts: US `hello!`, both Shift/Ctrl/Alt
+sides (with Ctrl-left/right selection replacement readback), Russian
+`приветПФ`, German `yzé@€` with dead-key composition and AltGr, CapsLock,
+NumLock on/off keypad digits and ScrollLock. Full OS-IME, multiline,
+touch and broader physical/Windows disconnect-held-input gates remain open;
+target owned-XRDP release boundaries pass
 [Iteration 501](ITERATION_501.md). [Current evidence](history/iterations/301-350.md#iteration-303).
 
 The current Release public-viewer / Notepad keyboard slice additionally passes
@@ -23,11 +28,16 @@ left/right/middle button pairs, captured drag and both wheel directions on both
 axes. Fixed CLIPRDR scalar receipts also confirm left-button blur release and
 middle-button release across detach/fresh-token reattachment. The page prevents
 default wheel scrolling: this accepts application event delivery, not content
-scrolling, arbitrary drop targets or physical hardware. Target owned-XRDP
+scrolling, arbitrary drop targets or physical hardware. [Iteration 517](ITERATION_517.md) adds the named live owned-XRDP Openbox/Tk
+pointer matrix: absolute coordinates, all five DOM buttons (`1,2,3,8,9` X
+press/release pairs), captured drag and vertical/horizontal wheel events in all
+four directions at 1920x1080, 1280x720 and restored 1920x1080. Physical
+mouse/trackpad hardware and broader server/application acceptance remain separate.
+[Actual pointer evidence](history/iterations/351-400.md#iteration-396).
+Target owned-XRDP
 hard transport-loss-held input now passes
 [Iteration 501](ITERATION_501.md); Windows application hard-loss and broader
 platform profiles remain open.
-[Actual pointer evidence](history/iterations/351-400.md#iteration-396).
 
 Agreed transport boundary (2026-10-21): after a hard TCP loss, immediate remote
 release cannot be guaranteed because the release records cannot be delivered.
@@ -98,9 +108,11 @@ navigation/numpad keys; it does not translate a logical character using a US
 layout. The accepted table is in `packages/protocol/src/input.ts`. Pause,
 international keys beyond IntlBackslash and consumer/media keys remain unsupported.
 The harness ignores unsupported physical text keys and composing character events;
-modifier transitions/reconciliation remain active during composition. Remote
-keyboard layout selection and full remote IME/layout acceptance require subsequent
-work. An explicit committed Unicode/IME fallback is available below.
+modifier transitions/reconciliation remain active during composition. [Iteration
+519](ITERATION_519.md) verifies the named owned-XRDP/GTK3 remote XKB US/Russian/
+German layout matrix, AltGr, dead-key composition and lock/keypad readback with
+physical scancode input; broader remote OS-IME/layout platforms remain open. An
+explicit committed Unicode/IME fallback is available below.
 
 No positive application-level ACK is emitted for physical input on the browser
 control channel. Committed text has a correlated transport/API result below.
@@ -131,8 +143,14 @@ The native worker asserts this agreement at compile time. Existing 12-byte INPUT
 and input.key shapes are unchanged. Composing non-modifier events stay local;
 Unicode text uses its separate explicit commit path. Native tracking releases all
 held positions on reset. This does not select the server keyboard layout or prove
-Japanese/Korean/Brazilian hardware or remote IME behavior. Unsupported physical
-codes remain explicit; broader layout acceptance is retained. [Iteration 34](history/iterations/001-050.md#iteration-034).
+Japanese/Korean/Brazilian hardware or remote IME behavior. [Iteration 521](ITERATION_521.md)
+adds a named live owned-XRDP/GTK3 + IBus Hangul OS-IME composition check
+(physical Dubeolsik keys read back `한글 ` in the real GTK buffer) and live
+Windows 10 committed multiline Unicode including supplementary U+1F600/U+1F680,
+combining acute, tab and LF-to-CRLF edit-control normalization. Committed
+non-ASCII keyboard events were dropped by the tested XRDP 0.9.21/0.10.1 xorg
+paths and remain an explicit platform limitation. Unsupported physical codes
+remain explicit; broader layout/IME acceptance is retained. [Iteration 34](history/iterations/001-050.md#iteration-034).
 
 ## Bounded delivery and cleanup
 
@@ -239,7 +257,12 @@ the server-negotiated public `FreeRDP_UnicodeInput` setting after post-connect;
 unsupported servers return nonfatal ERROR 9 without sending any Unicode events.
 The [Microsoft Input Capability Set](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/b3bc76ae-9ee5-454f-b197-ede845ca69cc)
 defines server Unicode support; pinned FreeRDP input.h and input.c are authoritative
-for the send API and return values.
+for the send API and return values. [Iteration 521](ITERATION_521.md) verifies
+committed multiline Cyrillic/Japanese/supplementary/combining/tab text through a
+live Windows 10 WinForms TextBox (edit control LF-to-CRLF normalization observed;
+all other codepoints exact) plus OS IME Hangul composition on owned XRDP/GTK3 and
+partial/uncertain no-retry native/Node tests. XRDP 0.9.21/0.10.1 dropped non-ASCII
+committed keyboard events in these checks.
 
 INPUT_TEXT is 1..256 UTF-16 units in network byte order (2..512 bytes, no BOM).
 Empty, odd and oversized lengths are rejected before body allocation. Native and

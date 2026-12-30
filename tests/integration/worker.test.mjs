@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { eventually } from '../fixtures/session-worker.mjs';
 import { readViewerPipelineObservation } from '../../scripts/viewer-pipeline-observation.mjs';
 import {
@@ -68,6 +69,10 @@ test('native lifecycle integration: pipeline diagnostics are capability gated an
           encodeMaxUs: 0,
           maxReadBatch: 0,
           maxReadBatchUs: 0,
+          paintToSendFrames: 0,
+          paintToSendMeanUs: 0,
+          paintToSendP95Us: 0,
+          paintToSendMaxUs: 0,
         });
         assert.deepEqual(await readViewerPipelineObservation(worker), {
           rdpChecks: 0,
@@ -78,6 +83,10 @@ test('native lifecycle integration: pipeline diagnostics are capability gated an
           encodeMaxUs: 0,
           maxReadBatch: 0,
           maxReadBatchUs: 0,
+          paintToSendFrames: 0,
+          paintToSendMeanUs: 0,
+          paintToSendP95Us: 0,
+          paintToSendMaxUs: 0,
         });
       } else {
         await assert.rejects(
@@ -120,6 +129,55 @@ test(
           await worker.close();
         }
       }
+    });
+  },
+);
+
+test(
+  'worker connection API: concurrent connect attempts reserve once before await and emit one CONFIGURE',
+  { timeout: 10000 },
+  async () => {
+    await withRoot(async (runtimeRoot) => {
+      const fixturePath = fileURLToPath(
+        new URL('../fixtures/connection-race-worker.mjs', import.meta.url),
+      );
+      const logPath = join(runtimeRoot, 'connection-attempts.log');
+      class RaceWorker extends WorkerProcess {
+        spawnWorker(directory, env) {
+          return spawn(process.execPath, [fixturePath, logPath], {
+            cwd: directory,
+            env,
+            windowsHide: true,
+            stdio: ['pipe', 'pipe', 'pipe'],
+          });
+        }
+      }
+      const worker = new RaceWorker({ workerPath, runtimeRoot });
+      const connectConfig = {
+        target: { host: 'synthetic.invalid', port: 3389 },
+        auth: { username: 'synthetic', password: 'fixture-only-secret' },
+      };
+      try {
+        await worker.start();
+        const first = worker.connect(connectConfig);
+        await assert.rejects(
+          worker.connect(connectConfig),
+          (error) => error.code === 'INVALID_STATE',
+        );
+        await first;
+        await assert.rejects(
+          worker.connect(connectConfig),
+          (error) => error.code === 'INVALID_STATE',
+        );
+        assert.deepEqual((await readFile(logPath, 'utf8')).trim().split('\n'), [
+          'configure',
+          'secret',
+        ]);
+        assert.equal(worker.state, 'ready');
+      } finally {
+        await worker.close();
+      }
+      assert.deepEqual(await readdir(runtimeRoot), ['connection-attempts.log']);
     });
   },
 );

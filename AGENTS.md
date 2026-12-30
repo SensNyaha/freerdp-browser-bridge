@@ -16,3 +16,4 @@ Check TODO items only after their acceptance conditions pass. Record test eviden
 Make focused commits after verified working blocks. Do not claim unsupported or untested capabilities.
 Develop each feature on its own branch. Merge it into the shared branch only after its acceptance conditions and required checks pass.
 Run pnpm check and native CTest for touched foundation code. Update docs when wire contracts change.
+Lab VM lifecycle rule (2026-12-28): when a project lab VM (`astra 1.7.5`, `redos74`, `astra 1.7.4`, `win10`, or future lab VMs) is not needed for a while, save its state (`VBoxManage controlvm <vm> savestate`) or shut it down cleanly, and verify it is not running before leaving the task idle. Restore saved VMs only when needed. Never stop, save or alter unrelated/personal VMs (`kubuntu_ipa_test`, VMware/Hyper-V machines) without explicit user permission.

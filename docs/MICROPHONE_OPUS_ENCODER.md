@@ -62,3 +62,17 @@ Selected sender/client/permission/Worklet/socket composition is now verified wit
 synthetic data and fake RDP admission; this supersedes the isolation-only status
 above. Actual ready AUDIN/device/recording/LAN/platform acceptance remains open.
 [Current viewer](MICROPHONE_VIEWER.md).
+
+## Current update - iteration 546 (WebCodecs timestamp rounding)
+
+Real Edge 159 WebCodecs AudioEncoder output timestamps can be 1 microsecond
+below the canonical 20 ms input PTS at periodic 260 ms boundaries (13-packet
+intervals, for example 260000 output at 259999). MicrophoneOpusEncoder now
+requires a safe-integer timestamp within +/-1 microsecond of the reserved input
+PTS and emits the canonical input PTS in the RWB1 record; +/-2 microsecond,
+fractional or non-finite timestamps still fault. Unit coverage accepts -1/0/+1
+and rejects 2/fractional/NaN, while the actual Edge synthetic AudioEncoder case
+now runs 30 consecutive packets across both 260 ms boundaries with canonical
+0..580000 microsecond PTS and 30/30 delivered. This fixes live browser Opus
+capture previously terminating after 13 packets. Live named-profile evidence
+is in [Iteration 546](ITERATION_546.md).

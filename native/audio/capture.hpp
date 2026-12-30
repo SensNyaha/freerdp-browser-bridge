@@ -23,7 +23,9 @@ struct CaptureStats {
 };
 // Serialized virtual microphone foundation; no host capture, waits or wire activation.
 // Browser input is exactly 20 ms S16LE 48 kHz stereo. AUDIN projection is PCM16
-// 48 kHz mono/stereo, 1..4,800 frames. Scratch and 120 ms queue allocate once.
+// 48/44.1 kHz mono/stereo, 1..4,800 frames; 44.1 kHz output is a bounded streaming
+// rational resample (one 960-frame input packet -> 882 output frames).
+// Scratch, resample storage and 120 ms queue allocate once.
 class PcmCaptureSource {
 public:
   static constexpr std::size_t packet_frames = 960, packet_bytes = packet_frames * 4;
@@ -47,10 +49,12 @@ public:
 private:
   PcmQueue queue_;
   std::unique_ptr<std::array<std::uint8_t, PcmNormalizer::max_output_bytes>> scratch_;
+  std::array<std::uint8_t, packet_bytes> resampled_{};
   std::optional<PcmFormat> format_;
   std::optional<std::uint64_t> timestamp_;
   std::uint64_t epoch_ = 0;
   std::size_t frames_per_packet_ = 0;
+  std::size_t prebuffer_frames_ = prebuffer_frames;
   CaptureStats stats_;
 };
 } // namespace bridge::audio

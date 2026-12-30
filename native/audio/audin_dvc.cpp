@@ -161,8 +161,11 @@ UINT AudinDvcGate::receive(wStream *stream) noexcept {
   phase_ = AudinChannelPhase::handshake;
   if (pdu->kind == AudinPduKind::formats) {
     channels_.fill(0);
-    for (std::size_t i = 0; i < pdu->format_count; ++i)
-      channels_[i] = pdu->bytes[9 + i * 18 + 2]; // Filtered consistent PCM1/2.
+    rates_.fill(0);
+    for (std::size_t i = 0; i < pdu->format_count; ++i) {
+      channels_[i] = pdu->bytes[9 + i * 18 + 2]; // Filtered consistent PCM16 mono/stereo.
+      rates_[i] = little(pdu->bytes, 9 + i * 18 + 4); // Negotiated 48/44.1 kHz profile.
+    }
   }
   UINT result = CHANNEL_RC_OK;
   if (!pdu->forward) {
@@ -203,6 +206,7 @@ UINT AudinDvcGate::receive(wStream *stream) noexcept {
       return fail(ERROR_INVALID_STATE);
     index_ = pdu->format_index;
     frames_ = pdu->frames_per_packet;
+    rate_ = rates_[index_];
     data_bytes_ = 1 + static_cast<std::size_t>(frames_) * channels_[index_] * 2;
     phase_ = AudinChannelPhase::recording;
     increment(negotiation_.recording);
@@ -297,7 +301,7 @@ AudinScheduledStatus AudinDvcGate::tick(std::uint64_t now) noexcept {
   const auto epoch = source_.stats()->epoch;
   if (epoch != scheduled_epoch_) {
     cadence_.stop();
-    if (!cadence_.start(epoch, frames_, now)) {
+    if (!cadence_.start(epoch, frames_, now, rate_)) {
       (void)fail(ERROR_INVALID_STATE);
       return AudinScheduledStatus::failed;
     }
@@ -351,7 +355,9 @@ UINT AudinDvcGate::close() noexcept {
   closing_ = false;
   ingress_.reset();
   channels_.fill(0);
+  rates_.fill(0);
   data_bytes_ = frames_ = index_ = 0;
+  rate_ = 48000;
   return close_result_;
 }
 UINT AudinDvcGate::retire() noexcept {

@@ -28,17 +28,24 @@ open. OpenH264 rate control uses the target/max bitrate fields; an instantaneous
 transport byte budget is not enforced by the provider itself.
 
 The provider uses screen-content mode, one spatial/temporal layer, Baseline
-CAVLC, one reference and no B-frames. Frame skipping is disabled.
+CAVLC, one reference and no B-frames. Frame skipping is disabled. Scene-change
+detection, background detection and adaptive quantization are explicitly off for
+the latency profile. BGRA-to-I420 conversion uses direct row pointers without
+per-pixel clamp branches while preserving limited-range Rec.601 values.
 EncoderOptions additionally accepts 1–4 threads, default 4, with fixed-number
 parallel slices. Surfaces below 320 pixels wide or 192 pixels high use one thread
 and one slice to avoid unsupported small rate-controlled slice layouts.
 Native encoder timings split configuration, BGRA conversion, compression and
-packetization; the standalone h264-benchmark measures a deterministic 1080p workload.
+packetization; the standalone h264-benchmark measures a deterministic 1080p
+workload. The Iteration 542 three-run Windows/MSVC Release benchmark records
+4-thread total encode p95 19.381 / 25.942 / 27.069 ms, convert p95
+2.732 / 4.034 / 4.290 ms and compress p95 15.398 / 20.579 / 22.881 ms (the
+Iteration 331 total range was 33.730–39.882 ms); this encoder-stage sample is
+not browser end-to-end latency.
 The first frame, resolution changes and explicit recovery requests force IDR.
 A worker-clock deadline also forces IDR when a static interval would otherwise
 stretch the GOP beyond two seconds. Resolution changes rebuild the encoder and
-parameter sets. OpenH264 may insert additional IDRs on scene changes.
-After a provider failure, the consumer must recreate the encoder
+parameter sets. After a provider failure, the consumer must recreate the encoder
 and restart from config/IDR before continuing a predictive stream.
 
 ## AVCC output
@@ -88,11 +95,14 @@ No supported codec produces MEDIA_NOT_IMPLEMENTED before media.ready.
 Startup capability discovery shares the five-second negotiation deadline.
 
 For H.264, media.ready reports codec=h264, effective maxFps (default 30), maxInFlight=1 and
-maxPayloadBytes=8388608. A 34 ms native/poll interval keeps the ceiling below
-30 FPS; this is not a measured motion/CPU performance guarantee. Returning render
-credit schedules against the previous pull deadline, avoiding a second full
-frame interval after decode. Slow consumers pause requests and coalesce RDP
-revisions without dropping a transmitted predictive unit.
+maxPayloadBytes=8388608. A 34 ms native interval keeps the ceiling below 30 FPS;
+this is not a measured motion/CPU performance guarantee. With `mediaDirtyNotify`,
+dirty-revision wakeups pull the latest state immediately when render credit is
+free, and a changed frame can settle for at most 4 ms of paint quiet (8 ms maximum
+request age) to coalesce a single visual update; the 1 s unchanged poll is only a
+missed-wakeup fallback. Legacy workers retain the previous paced pull behavior.
+Slow consumers pause requests and coalesce RDP revisions without dropping a
+transmitted predictive unit.
 
 RWB1 VIDEO_CONFIG has schema u8=1, codec u8=1, width/height u16, reserved u16=0,
 then AVCDecoderConfigurationRecord. VIDEO_ACCESS_UNIT carries the complete
@@ -132,9 +142,17 @@ and a new independent config/IDR. The host can explicitly attach with
 codecs=['jpeg'] when AVC is unavailable.
 
 Hardware auto/prefer/off selection, dynamic congestion bitrate control,
-full framebuffer-to-browser queue latency instrumentation, Linux integration, other browsers and the
-30-minute interactive acceptance gate remain pending. See ITERATION_006.md
-for native codec evidence and ITERATION_007.md for the actual browser path.
+full framebuffer-to-browser latency budget acceptance, Linux integration, other
+browsers and the 30-minute interactive acceptance gate remain pending. Private
+`PIPELINE_STATS` reports bounded worker paint-to-send timing; [Iteration
+541](ITERATION_541.md) recorded the pre-fix static-text/scrolling miss, and
+[Iteration 542](ITERATION_542.md) records the named live Astra XRDP primary
+H.264 browser scenes: paint-to-send p95 35.687 ms static-text, 35.098 ms
+scrolling and 34.165 ms video (a second repeat 37.211 / 36.974 / 32.028 ms),
+with browser decode/render p95 1.6–1.8 ms and browser queue p95 0.2 ms. The
+JPEG fallback still misses 40 ms on static-text/scrolling, so GFX-04/SYS-04
+remain open. See ITERATION_006.md for native codec evidence and ITERATION_007.md
+for the actual browser path.
 
 Node capture/write/render-credit durations, queued frame/byte counters and current
 credit occupancy are exposed through protected `/metrics`; see [metric definitions](SESSION_API.md).

@@ -684,8 +684,9 @@ proxy username byte count, u8 proxy password byte count, then the three
 UTF-8 byte strings in that order. The RDP password is **0..4096** bytes.
 Each proxy field must be **1..255** bytes, with no NUL. An HTTP Basic
 username cannot contain a colon. Exact payload length is mandatory. The
-maximum SECRET envelope is **4610** bytes, and previous CONFIGURE schemas
-retain the legacy raw RDP password and its 4096-byte bound.
+maximum SECRET envelope is **8196** bytes for schemas 21 and 22 (see below); schema 18
+itself is at most **4610** bytes, and previous CONFIGURE schemas retain the
+legacy raw RDP password and its 4096-byte bound.
 
 CONFIGURE **schema 19** uses the schema-17/18 layout with proxy route byte 1
 selecting authentication (**0** or **1**). With no proxy, route byte 0 is
@@ -727,6 +728,115 @@ optional host-only callbacks accept only bounded printable-ASCII records and
 never forward raw stderr, nor expose logs through public session snapshots,
 events, metrics or browser attachments. See [CONNECTION_CORE](docs/CONNECTION_CORE.md)
 and [SESSION_API](docs/SESSION_API.md).
+
+CONFIGURE **schema 21** uses the schema-20 layout (diagnostic logging is always
+present in this schema; absent settings encode level **6** OFF with zero
+filters) and appends the RDP Gateway route: u8 credential mode (**0** same
+target credentials, **1** separate username/password, **2** gateway access
+token), u8 transport (**0** auto, **1** HTTP, **2** RPC), big-endian u16 gateway
+port **1..65535**, then three u16-length UTF-8 strings for gateway host
+(1..253 bytes, ASCII DNS name, dotted IPv4 or unbracketed IPv6 literal without
+scope IDs), gateway username (0..256 bytes) and gateway domain (0..256 bytes).
+Gateway username is nonempty only in mode **1**; mode **0** and **2** require
+empty username and domain. Enabled gateway CONFIGURE requires a nonempty target
+username; mode **0** uses it for both target and gateway.
+Schema 21 requires a direct proxy route (all zero proxy bytes); gateway and an
+explicit HTTP/SOCKS5 proxy are mutually exclusive. The **16384-byte** CONFIGURE
+limit and all schema-1..20 encodings are unchanged. Private HELLO bit
+**268435456** (`rdpGateway`) requires `connectCore`; linked workers advertise it
+in HELLO and `--capabilities`. Node requires this bit for every enabled gateway
+and refuses older workers before CONFIGURE/SECRET with
+`RDP_SETTING_NOT_IMPLEMENTED`.
+
+Gateway credentials use the separate SECRET message, never CONFIGURE, argv,
+environment, logs, errors or metrics. For schema 21:
+
+- mode **0** (same credentials): the legacy raw UTF-8 RDP password payload,
+  **1..4096** bytes; the worker copies it to both the target password and
+  gateway password and uses the target username/domain from CONFIGURE.
+- mode **1** (separate credentials): big-endian u16 RDP password length
+  **1..4096**, u16 gateway password length **1..4096**, then both UTF-8 byte
+  strings; gateway username/domain came in CONFIGURE.
+- mode **2** (access token): big-endian u16 RDP password length **1..4096**,
+  u16 gateway access token length **1..4096**, then both UTF-8 byte strings.
+
+Exact SECRET length is mandatory, with no NUL or invalid UTF-8. The maximum
+schema-21 SECRET envelope is **8196** bytes. The worker maps gateway route,
+port, transport, usage method, credentials and access token to the pinned
+public FreeRDP Gateway settings; `GatewayResponseTimeout` is bounded by the
+configured connect deadline. A gateway TLS certificate is verified strictly
+against the configured gateway host and port and the system trust store
+(`VERIFY_CERT_FLAG_GATEWAY | VERIFY_CERT_FLAG_LEGACY`); it is not eligible for
+target certificate prompts or the target persistent trust store. A gateway
+certificate failure fails closed without prompt or target connection. The
+target RDP certificate inside the gateway tunnel retains the existing target
+host/server-name policy and prompt path. Gateway connection and access token
+values are wiped from settings after connect settles. The pinned FreeRDP
+3.32.1 PAA access-token flow applies to its HTTP/WebSocket RDG transport. Live
+HTTP/NTLM connections with same and separate gateway credentials, desktop
+frames, gateway and target authentication failures, timeout, cancellation and
+cleanup are verified against Windows Server 2022 RD Gateway
+([Iteration 545](docs/ITERATION_545.md)); RPC transport and live PAA
+access-token profiles remain unclaimed. Local certificate refusal, timeout,
+cancellation and cleanup are covered separately.
+
+CONFIGURE **schema 22** uses the schema-20 layout (diagnostic logging is
+always present; absent settings encode level **6** OFF with zero filters)
+without the schema-21 Gateway block, and appends one u8 target-auth mode
+(**1** restricted-admin password, **2** restricted-admin NT hash). Schema 22
+requires a nonempty target username, a direct zeroed proxy route, no enabled
+Gateway, and NLA-capable security (`security` **0** auto or **1** NLA; **2**
+TLS-only is refused). The **16384-byte** CONFIGURE limit and schema-1..21
+encodings are unchanged; schema 21 remains the only Gateway schema, and a
+schema-22 payload with trailing bytes or an invalid mode is rejected.
+
+Private HELLO extension bit **536870912** (`rdpRestrictedAdmin`) requires
+`connectCore`; linked workers advertise it in HELLO and `--capabilities`, and
+the known extension mask is **2147483647**. Private extension bit **1073741824**
+(`mediaDirtyNotify`) also requires `connectCore` and adds unsolicited kind **70**
+`MEDIA_DIRTY` (zero requestId, u64 nonzero revision). It is a bounded
+latest-state wakeup after the first capture request; Node uses it for event-driven
+pulls and retains polling for older workers. No public wire shape changed. Node sends schema 22 only for an
+explicitly policy-admitted `auth.mode: 'restricted-admin'` configuration and
+refuses older workers before CONFIGURE/SECRET with
+`RDP_SETTING_NOT_IMPLEMENTED`. Authentication mode `restricted-admin` and
+`auth.passwordHash` are refused unless the trusted host supplies
+`SessionConfigPolicy.restrictedAdmin === true`.
+
+Restricted-admin credentials use the separate SECRET message and never appear
+in CONFIGURE, argv, environment, logs, errors or metrics. Schema 22 mode **1**
+accepts the legacy canonical UTF-8 target password payload (**1..4096** bytes,
+no NUL). Mode **2** accepts a raw **32-byte ASCII hexadecimal NT hash**
+(case-insensitive `0-9 a-f A-F`, no prefix, NUL or other bytes); binary
+16-byte hashes and any other length are refused. Both modes preserve the
+**8196-byte** SECRET envelope limit. Native workers set pinned FreeRDP public
+settings `FreeRDP_RestrictedAdminModeRequired=TRUE`,
+`FreeRDP_ConsoleSession=TRUE` and `FreeRDP_NlaSecurity=TRUE`; mode 1 sets
+`FreeRDP_Password`, while mode 2 sets `FreeRDP_PasswordHash` for WinPR's
+restricted-admin NTLM hash path. Both values are added to native log redaction
+and wiped from FreeRDP settings after connect settles.
+
+On Windows workers the sanitized child environment forces
+`WINPR_NATIVE_SSPI=0` so NLA uses the same WinPR SSPI implementation as Linux
+(needed for `SEC_WINPR_AUTH_IDENTITY_PASSWORD_HASH`) and sets
+`OPENSSL_MODULES` to the worker executable directory so the bundled OpenSSL
+legacy provider supplies MD4 for NTLM. Installed Linux workers keep sanitized
+`HOME` and set `OPENSSL_MODULES=<prefix>/lib/ossl-modules` only when the
+bundled `legacy.so` exists next to the worker's `bin` directory. Neither
+environment carries credentials. Live verification against a Windows 10 RDP
+target joined to a Samba AD domain confirmed restricted-admin password and
+NT-hash logons (including explicit NLA and uppercase 32-hex hashes) for domain
+and local administrators, stable nonblank desktop JPEG frames and
+`RDP_AUTHENTICATION_FAILED` refusal for wrong passwords/hashes. The target must
+enable Restricted Admin mode
+(`HKLM\SYSTEM\CurrentControlSet\Control\Lsa\DisableRestrictedAdmin` DWORD 0);
+a non-admin domain identity reaches a Windows account-restriction screen
+(27,523-byte frame) followed by server logoff (native error 65548), not a
+desktop. Linux-linked GCC 8.3.0 worker checks against the same target pass with
+secrets absent from argv/environment/logs/outcomes and cleaned runtimes.
+Iteration 512's 12,915-byte frame was the initial blank framebuffer and did not
+establish desktop capture; see [Iteration 513](docs/ITERATION_513.md). Wider
+Windows Server/domain OS profiles remain open.
 
 HTTP CONNECT sends Basic authorization. SOCKS5 offers only username/password
 authentication when a pair is supplied. These mechanisms send credentials
@@ -957,7 +1067,7 @@ devices to an API caller or to redirect them.
 
 The host-printer feature branch defines a schema-1 metadata body for an already
 resolved deployment selection. No RWI1 kind or HELLO capability is activated by
-this codec; public 0.7.0 still does not accept printer setup. Worker lifecycle,
+this codec; public 0.8.0 still does not accept printer setup. Worker lifecycle,
 backend admission and actual printing remain separate gates.
 
 All integers are big-endian. The body has a 24-byte header:
@@ -1484,3 +1594,65 @@ This is not an RDP connection or OS-printer acceptance. The supervisor registry
 and worker-derived scope now have separate component/TLS evidence; production
 session/cache IO binding and the remaining resource/OS/driver gates are still
 required before activation.
+
+## Host-drive redirection (development, driver-free RDPDR)
+
+Driver-free mstsc-style flash-drive/file redirection uses the existing managed
+RDPDR filesystem channel, not URBDRC and not a host driver installation. This
+feature branch is extracted from `master` without the unmerged host-USB/URBDRC
+implementation; schema 23 is therefore reserved/unsupported here. Untrusted
+session JSON selects only a trusted deployment alias through
+`redirection.drives: [{ name, source: { kind: 'host-drive' }, readOnly? }]`.
+`SessionManagerOptions.hostDrives.allow` binds up to 8 unique aliases to
+absolute host directories or removable-volume roots (`{ name, path, readOnly? }`,
+path at most 1024 UTF-8 bytes, no control characters, no `.`/`..` components;
+Windows requires a drive-letter path such as `E:\` or `E:\Folder`, Linux an
+absolute path). Session policy uses `SessionConfigPolicy.hostDriveNames`.
+Session JSON never carries the path, unknown aliases or duplicate aliases and
+`host-path` sources are refused before worker creation. The effective read-only
+flag is the OR of trusted policy and session request.
+
+CONFIGURE **schema 24** carries the schema-20 fixed fields (including managed
+drives, serial/parallel descriptors, optional proxy route, TLS security level,
+server name and diagnostic logging), then a u8 gateway-present flag (optional
+schema-21 gateway fields when 1), a u8 target-auth mode (**0** standard,
+**1** restricted-admin password, **2** restricted-admin NT hash), a u16 USB
+descriptor count that must be **0** in this host-drive-only build, and a
+big-endian u16 host-drive count (**1..8**). Each host-drive descriptor is a
+u16-length ASCII alias (validated as a drive name), a u16-length UTF-8 absolute
+path and u8 read-only plus a zero padding byte. Host paths must be absolute
+(Windows drive-letter with backslash separators or POSIX leading slash), with no
+control characters and no `.`/`..` path components. Aliases, combined DOS names
+across managed and host drives, and paths must be unique within the payload
+(path uniqueness is case-insensitive); the combined managed plus host share
+count is bounded to **32**. Malformed tails, trailing bytes and the existing
+**16384-byte** CONFIGURE bound are rejected. Schemas 1..22 and their layouts are
+unchanged. The descriptors travel only through private CONFIGURE after HELLO
+and capability checks; Node removes no session-visible alias but never sends the
+path through argv, environment, FreeRDP settings, snapshots, logs, errors or
+metrics. Host drives require the explicit `hostDrives` capability advertised
+by the optional fixed **HELLO extension schema 2** (`u16 schema=2`,
+`u16 reserved=0`, `u32 feature mask` bit 0 `hostDrives`; requires `connectCore`
+and schema-1 `managedDrives`). Schema 2 is appended after the existing schema-1
+block when present; old Node readers reject the extra block and must upgrade
+with the worker, while new Node refuses host drives on older workers that
+advertise only `managedDrives` before CONFIGURE/SECRET with
+`RDP_SETTING_NOT_IMPLEMENTED`. Direct linked-worker CONFIGURE refusals
+(including inaccessible/missing host roots) use Error code **12** mapped to
+`RDP_SETTING_NOT_IMPLEMENTED`. The worker opens each policy-selected host root
+before acknowledging CONFIGURE using handle-relative, reparse-refusing
+traversal (no symlinked/junction root), applies read-only enforcement in the
+native share backend, and registers the alias with the guarded RDPDR provider.
+RDPDR per-handle preserve/resume controls preserve host last-access and
+last-write timestamps across read/write/resize operations. Windows restores the
+saved access/write times through a separate identity-checked attribute handle
+(creation and change times remain host-managed); Linux uses `futimens` for
+access/modify times and cannot restore birth/change times. Host filesystems may
+defer last-write timestamp visibility until the writing handle closes or
+flushes. If preserve/resume timestamp capture fails, the read/write/resize
+operation aborts before performing I/O; if restoration fails after a completed
+transfer, the operation reports retryable I/O status with the completed byte
+count instead of success (resize reports I/O failure). A failed creation-side
+rollback reports `retained` so an uncertain physical residual entry is not
+masked by the original failure. Reconnect and SSH jump remain unsupported with
+selected host drives.

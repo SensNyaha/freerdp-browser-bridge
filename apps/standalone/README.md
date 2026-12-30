@@ -1,11 +1,15 @@
 # Standalone service
 
 Private assembly entry point for the standalone distribution. This is not a
-separately published npm package. Public stable 0.7.0 includes negotiated
-text/HTML/image clipboard and opt-in managed files with redirected sandbox
-drives in its accepted profiles. Final installers and upgrades from public
-v0.6.0 pass hosted Windows/Ubuntu and named Astra/RED OS acceptance.
-See [public delivery and limits](../../docs/RELEASE_0_7_0.md#public-delivery).
+separately published npm package. Public stable 0.8.0 includes the scoped
+connection-core, proxy, TLS/trust, bounded reconnect, idle-timeout, input-release
+and diagnostic logging capabilities, plus negotiated text/HTML/image clipboard,
+opt-in managed files with redirected sandbox drives and the operator inventory
+command in its accepted profiles. Final public hosted Windows Server 2025 and
+Ubuntu 24.04 builds and installed 0.7.0-to-0.8.0 upgrades pass, and final
+public DEB/RPM also pass installed upgrades on Astra Linux 1.7.5 and RED OS 7.3;
+prepublication candidate evidence is retained separately in the release record.
+See [public delivery and limits](../../docs/RELEASE_0_8_0.md#public-delivery).
 
 Node.js 24 runs the HTTP service; each session still has a separate native
 C++ worker. Configuration contains only public deployment settings and public

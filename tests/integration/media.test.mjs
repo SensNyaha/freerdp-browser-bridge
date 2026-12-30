@@ -28,6 +28,14 @@ class MediaWorker extends FakeSessionWorker {
   supportsCodec(codec) {
     return codec === 'jpeg' || Boolean(this.avcEnabled);
   }
+  mediaDirtyNotify = false;
+  onMediaDirty(listener) {
+    this.on('media-dirty', listener);
+    return () => this.off('media-dirty', listener);
+  }
+  emitMediaDirty(revision) {
+    this.emit('media-dirty', revision);
+  }
   async captureFrame(since, options) {
     this.requests++;
     (this.captureStarts ??= []).push(performance.now());
@@ -66,9 +74,11 @@ async function setup(
   quality,
   dynamicResolution = false,
   audioOutput = 'off',
+  configure,
 ) {
   const root = await mkdtemp(join(tmpdir(), 'bridge-media-'));
   const worker = new MediaWorker();
+  configure?.(worker);
   const server = await createSessionServer({
     worker: {
       workerPath: resolve(
@@ -378,6 +388,44 @@ test(
   },
 );
 
+test(
+  'event media: dirty notification pulls without polling and coalesces while credit is pending',
+  { timeout: 10000 },
+  async () => {
+    for (const codec of ['jpeg', 'h264']) {
+      await setup(
+        async ({ ws, messages, worker }) => {
+          hello(ws, [codec]);
+          await eventually(() => binary(messages).length === 2);
+          assert.equal(worker.requests, 1);
+          acknowledge(ws, 1);
+          await delay(150);
+          assert.equal(worker.requests, 1);
+          worker.revision = 2n;
+          const dirtyAt = performance.now();
+          worker.emitMediaDirty(2n);
+          assert.equal(worker.requests, 2);
+          assert.ok(performance.now() - dirtyAt < 50);
+          await eventually(() => binary(messages).length === 3);
+          worker.revision = 3n;
+          worker.emitMediaDirty(3n);
+          await delay(100);
+          assert.equal(worker.requests, 2);
+          acknowledge(ws, 2);
+          await eventually(() => worker.requests === 3);
+          await eventually(() => binary(messages).length === 4);
+        },
+        undefined,
+        false,
+        'off',
+        (worker) => {
+          worker.mediaDirtyNotify = true;
+          worker.avcEnabled = true;
+        },
+      );
+    }
+  },
+);
 test(
   'fake cursor transport: shape stream is independent of video credit and cursor-only changes never capture video',
   { timeout: 10000 },

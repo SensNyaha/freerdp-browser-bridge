@@ -310,6 +310,57 @@ test('fake audio manager: stop without samples clears configuration; terminal cl
     assert.equal(types.length, 4);
   });
 });
+test('fake audio manager: device Close keeps session connected and a fresh epoch reopens on the same lease', async () => {
+  await fixture(async ({ manager, created, attach, emit }) => {
+    const lease = attach();
+    const events = [];
+    lease.onAudio((event) => events.push(event));
+    emit(state(1n, 'waiting', 1n));
+    emit(state(2n, 'ready', 1n));
+    emit(config(1n));
+    emit(packet(0, 1n));
+    emit(state(3n, 'closed', 2n));
+    assert.equal(manager.get(created.sessionId, principal).state, 'connected');
+    assert.equal(lease.audio.state.availability, 'closed');
+    assert.equal(lease.audio.config, undefined);
+    assert.equal(events.at(-1).type, 'state');
+    emit(packet(1, 2n));
+    assert.equal(
+      manager.get(created.sessionId, principal).error.code,
+      'WORKER_INVALID_STATE',
+    );
+  });
+  await fixture(async ({ manager, created, attach, emit }) => {
+    const lease = attach();
+    const events = [];
+    lease.onAudio((event) => events.push(event));
+    emit(state(1n, 'ready', 1n));
+    emit(config(1n));
+    emit(packet(0, 1n));
+    emit(state(2n, 'closed', 2n));
+    emit(state(3n, 'waiting', 3n));
+    emit(state(4n, 'ready', 3n));
+    emit(config(3n));
+    emit(packet(1, 3n, true));
+    assert.equal(manager.get(created.sessionId, principal).state, 'connected');
+    assert.equal(lease.audio.state.epoch, 3n);
+    assert.equal(lease.audio.config.epoch, 3n);
+    assert.deepEqual(
+      events.map((event) => event.type),
+      [
+        'state',
+        'config',
+        'packet',
+        'state',
+        'state',
+        'state',
+        'config',
+        'packet',
+      ],
+    );
+    assert.equal(events.at(-1).packet.discontinuity, true);
+  });
+});
 test('fake audio manager: consumer exception retires only its subscription and is observable; new media lease recovers', async () => {
   await fixture(async ({ manager, created, attach, emit }) => {
     const lease = attach();

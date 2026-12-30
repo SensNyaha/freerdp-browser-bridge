@@ -91,6 +91,25 @@ It checks actual HTTP readiness/build, default auth refusal, synthetic host /
 native connection failure, primary IPC, SIGTERM and empty runtime without lab
 credentials, outside network or physical capture. [Evidence](history/iterations/201-250.md#iteration-211).
 
+## Measured restricted baseline (Iteration 520)
+
+The documented production command was run against the local
+`freerdp-bridge-service:0.8.0` image with `--init --read-only --cap-drop ALL
+--security-opt no-new-privileges`, the 16 MiB `noexec,nosuid,nodev` runtime
+tmpfs (`uid=1000,gid=1000,mode=700`) and only loopback API publication. Inside
+the container `/proc/self/status` showed UID/GID 1000, `CapInh/CapPrm/CapEff/
+CapBnd` all zero, `NoNewPrivs: 1` and `Seccomp: 2` (Docker default filter).
+Root was a read-only overlay; only the runtime tmpfs was writable. Health and
+build endpoints returned 200 (`bridgeVersion=0.8.0`, `freeRdpVersion=3.32.1`)
+and unauthenticated session creation returned 401 `AUTH_REQUIRED`.
+
+On this Docker Desktop WSL2 kernel `/proc/self/attr/current` is `kernel` and
+`AppArmorProfile` is empty, so no AppArmor/SELinux enforcement is claimed for
+this run. Keep the restricted flags and default seccomp filter, and apply a
+host-supported AppArmor/SELinux profile in deployments where the kernel exposes
+one. [Iteration 520](ITERATION_520.md) records the sandbox and secret-boundary
+evidence.
+
 ## Current verified image refresh
 
 The local runtime image was refreshed after the logger correction in c1cc41a.

@@ -12,6 +12,7 @@
 #include "log_redaction.hpp"
 #include "performance_settings.hpp"
 #include "publication_wait.hpp"
+#include "../files/host_drive.hpp"
 #include "../files/rdpdr_loader.hpp"
 #ifdef BRIDGE_HOST_SERIAL_PORTS
 #include "../ports/host_ports.hpp"
@@ -293,7 +294,7 @@ void Connection::configure(::bridge::compat::span<const std::uint8_t> payload) {
   if (config_ || started_)
     throw ProtocolError();
   auto decoded = decode_connection_config(payload);
-  if (decoded.proxy_type && printer_prepared_)
+  if ((decoded.proxy_type || decoded.gateway_enabled) && printer_prepared_)
     throw ProtocolError();
   // Never acknowledge a port selection that would be silently dropped.
 #ifdef BRIDGE_HOST_SERIAL_PORTS
@@ -305,6 +306,11 @@ void Connection::configure(::bridge::compat::span<const std::uint8_t> payload) {
   config_ = std::move(decoded);
   const auto &c = *config_;
   configure_free_rdp_logging(c);
+  if (c.gateway_enabled && c.gateway_mode == 1 &&
+      !add_free_rdp_log_secret(::bridge::compat::span<const std::uint8_t>(
+          reinterpret_cast<const std::uint8_t *>(c.gateway_username.data()),
+          c.gateway_username.size())))
+    throw ProtocolError();
 #if (defined(_WIN32) || defined(__linux__)) && defined(CHANNEL_CLIPRDR_CLIENT)
   if (c.clipboard_to_server || c.clipboard_from_server) {
     if (!clipboard_send_)
@@ -373,6 +379,32 @@ void Connection::configure(::bridge::compat::span<const std::uint8_t> payload) {
     callbacks.ConnectLayer = connect_proxy;
     if (!freerdp_set_io_callbacks(context_.get(), &callbacks)) throw ProtocolError();
   }
+  if (c.gateway_enabled) {
+    if (c.proxy_type) throw ProtocolError();
+    if (!freerdp_set_gateway_usage_method(s, TSC_PROXY_MODE_DIRECT)) throw ProtocolError();
+    text(FreeRDP_GatewayHostname, c.gateway_host.c_str());
+    number(FreeRDP_GatewayPort, c.gateway_port);
+    number(FreeRDP_GatewayResponseTimeout, c.connect_ms);
+    boolean(FreeRDP_GatewayUseSameCredentials, c.gateway_mode == 0);
+    boolean(FreeRDP_GatewayRpcTransport, c.gateway_transport != 1);
+    boolean(FreeRDP_GatewayHttpTransport, c.gateway_transport != 2);
+    boolean(FreeRDP_GatewayHttpUseWebsockets, c.gateway_transport != 2);
+    boolean(FreeRDP_GatewayArmTransport, FALSE);
+    number(FreeRDP_GatewayCredentialsSource, TSC_PROXY_CREDS_MODE_USERPASS);
+    if (c.gateway_mode == 0) {
+      text(FreeRDP_GatewayUsername, c.username.c_str());
+      text(FreeRDP_GatewayDomain, c.domain.c_str());
+    } else if (c.gateway_mode == 1) {
+      text(FreeRDP_GatewayUsername, c.gateway_username.c_str());
+      text(FreeRDP_GatewayDomain, c.gateway_domain.c_str());
+    }
+  }
+  if (c.auth_mode) {
+    if (c.gateway_enabled || c.proxy_type || c.security == 2) throw ProtocolError();
+    boolean(FreeRDP_RestrictedAdminModeRequired, TRUE);
+    boolean(FreeRDP_ConsoleSession, TRUE);
+    boolean(FreeRDP_NlaSecurity, TRUE);
+  }
   number(FreeRDP_DesktopWidth, c.width);
   number(FreeRDP_DesktopHeight, c.height);
   number(FreeRDP_ColorDepth, c.color_depth);
@@ -428,17 +460,17 @@ void Connection::configure(::bridge::compat::span<const std::uint8_t> payload) {
   boolean(FreeRDP_SynchronousStaticChannels, TRUE);
   boolean(FreeRDP_AsyncChannels, FALSE);
   boolean(FreeRDP_AsyncUpdate, FALSE);
-  if (!c.drives.empty()) {
+  if (!c.drives.empty() || !c.host_drives.empty()) {
 #if (defined(_WIN32) || defined(__linux__)) && defined(CHANNEL_RDPDR_CLIENT) && defined(CHANNEL_DRIVE_CLIENT) && defined(CHANNEL_RDPSND_CLIENT)
     if (!files_ || freerdp_settings_get_uint32(s, FreeRDP_DeviceCount)) throw ProtocolError();
-    std::vector<bridge::files::ScopedSandbox> shares;
-    shares.reserve(c.drives.size());
+    std::vector<std::shared_ptr<bridge::files::DriveShare>> shares;
+    shares.reserve(c.drives.size() + c.host_drives.size());
     std::vector<std::string> names;
-    names.reserve(c.drives.size());
+    names.reserve(c.drives.size() + c.host_drives.size());
     for (const auto &drive : c.drives) {
       auto scoped = files_->scope(drive.subdir, drive.read_only ? bridge::files::RootAccess::read_only : bridge::files::RootAccess::read_write);
       if (scoped.first != bridge::files::StoreStatus::ok) throw ProtocolError();
-      shares.push_back(std::move(scoped.second));names.push_back(drive.name);
+      shares.push_back(bridge::files::make_sandbox_drive_share(std::move(scoped.second)));names.push_back(drive.name);
       // Required vendor descriptor selector only. The managed factory ignores
       // this fixed Path; it never maps a peer name/path to a host filesystem.
       const char *args[]{drive.name.c_str(), "."};
@@ -446,11 +478,30 @@ void Connection::configure(::bridge::compat::span<const std::uint8_t> payload) {
       if (!device) throw ProtocolError();
       if (!freerdp_device_collection_add(s, device)) { freerdp_device_free(device);throw ProtocolError(); }
     }
+    for (const auto &drive : c.host_drives) {
+      const auto ordinal = static_cast<std::uint64_t>(names.size() + 1);
+      const auto id_base = ordinal << 48U;
+      auto opened = bridge::files::open_host_drive_utf8(drive.path,
+          drive.read_only ? bridge::files::RootAccess::read_only : bridge::files::RootAccess::read_write,
+          id_base);
+      if (opened.first != bridge::files::StoreStatus::ok) throw DeviceConfigurationError();
+      shares.push_back(std::move(opened.second));names.push_back(drive.name);
+      // Host paths stay in the native share backend, never in SDK settings or
+      // logs. The managed factory does not open this fixed placeholder Path.
+      const char *args[]{drive.name.c_str(), "."};
+      auto *device = freerdp_device_new(RDPDR_DTYP_FILESYSTEM, 2, args);
+      if (!device) throw ProtocolError();
+      if (!freerdp_device_collection_add(s, device)) { freerdp_device_free(device);throw ProtocolError(); }
+    }
     drives_ = std::make_shared<bridge::files::DriveSession>(std::move(shares), 128, files_->xrdp_legacy_delete());
-    drive_registration_ = std::make_unique<bridge::files::rdpdr::Registration>(*context_, drives_, std::move(names));
+    try {
+      drive_registration_ = std::make_unique<bridge::files::rdpdr::Registration>(*context_, drives_, std::move(names));
+    } catch (const std::invalid_argument &) {
+      throw DeviceConfigurationError();
+    }
     // Keep RedirectDrives false: the generic loader otherwise adds host media.
 #else
-    throw ProtocolError();
+    throw DeviceConfigurationError();
 #endif
   }
   boolean(FreeRDP_RemoteApplicationMode, FALSE);
@@ -475,6 +526,45 @@ void Connection::configure(::bridge::compat::span<const std::uint8_t> payload) {
 void Connection::secret(::bridge::compat::span<const std::uint8_t> payload) {
   if (!config_ || supplied_ || started_)
     throw ProtocolError();
+  auto *s = context_->settings;
+  const auto set_secret = [&](auto key, ::bridge::compat::span<const std::uint8_t> bytes) {
+    if (bytes.empty()) {
+      if (!freerdp_settings_set_string(s, key, "")) throw ProtocolError();
+    } else if (!freerdp_settings_set_string_len(
+                   s, key, reinterpret_cast<const char *>(bytes.data()), bytes.size())) {
+      throw ProtocolError();
+    }
+  };
+  if (config_->auth_mode) {
+    if (config_->gateway_enabled || config_->proxy_type) throw ProtocolError();
+    validate_restricted_admin_secret(config_->auth_mode, payload);
+    if (config_->auth_mode == 2) {
+      if (!add_free_rdp_log_secret(payload)) throw ProtocolError();
+      set_secret(FreeRDP_PasswordHash, payload);
+      supplied_ = true;
+      return;
+    }
+  }
+  if (config_->gateway_enabled) {
+    if (config_->proxy_type) throw ProtocolError();
+    const auto parts = decode_gateway_secret(config_->gateway_mode, payload);
+    if (!add_free_rdp_log_secret(parts.rdp)) throw ProtocolError();
+    set_secret(FreeRDP_Password, parts.rdp);
+    if (config_->gateway_mode == 0) {
+      if (!add_free_rdp_log_secret(parts.rdp)) throw ProtocolError();
+      set_secret(FreeRDP_GatewayPassword, parts.rdp);
+    } else if (config_->gateway_mode == 1) {
+      if (!add_free_rdp_log_secret(parts.extra)) throw ProtocolError();
+      set_secret(FreeRDP_GatewayPassword, parts.extra);
+    } else if (config_->gateway_mode == 2) {
+      if (!add_free_rdp_log_secret(parts.extra)) throw ProtocolError();
+      set_secret(FreeRDP_GatewayAccessToken, parts.extra);
+    } else {
+      throw ProtocolError();
+    }
+    supplied_ = true;
+    return;
+  }
   if (config_->proxy_auth) {
     if (payload.size() < 4) throw ProtocolError();
     const auto password_size = static_cast<std::size_t>(read_be(payload.first(2)));
@@ -499,31 +589,33 @@ void Connection::secret(::bridge::compat::span<const std::uint8_t> payload) {
   validate_secret(payload);
   if (!add_free_rdp_log_secret(payload)) throw ProtocolError();
   // Public API copies the UTF-8 value; the transport copy is wiped by the IPC loop.
-  if (!freerdp_settings_set_string_len(context_->settings, FreeRDP_Password,
-                                       reinterpret_cast<const char *>(payload.data()),
-                                       payload.size()))
-    throw ProtocolError();
+  set_secret(FreeRDP_Password, payload);
   supplied_ = true;
 }
 void Connection::erase_password() noexcept {
   wipe(proxy_credentials_);
   proxy_username_size_ = proxy_password_size_ = 0;
   auto *s = context_->settings;
-  const auto *password = freerdp_settings_get_string(s, FreeRDP_Password);
-  if (password) {
+  const auto clear_secret = [&](auto key) {
+    const auto *value = freerdp_settings_get_string(s, key);
+    if (!value) return;
     // Settings owns this mutable allocation; clear it before the setter frees/replaces it.
-    auto *bytes = reinterpret_cast<std::uint8_t *>(const_cast<char *>(password));
-    wipe({bytes, std::strlen(password)});
-  }
-  if (!freerdp_settings_set_string(s, FreeRDP_Password, nullptr))
-    reason_ = RdpError::protocol;
+    auto *bytes = reinterpret_cast<std::uint8_t *>(const_cast<char *>(value));
+    wipe({bytes, std::strlen(value)});
+    if (!freerdp_settings_set_string(s, key, nullptr))
+      reason_ = RdpError::protocol;
+  };
+  clear_secret(FreeRDP_Password);
+  clear_secret(FreeRDP_PasswordHash);
+  clear_secret(FreeRDP_GatewayPassword);
+  clear_secret(FreeRDP_GatewayAccessToken);
   // Exact credential copies are only needed through the connect/auth phase;
   // key-pattern logging redaction remains active for the connected session.
   free_rdp_log_redactor.wipeSecrets();
 }
 bridge::printers::rdpdr::CacheSetupStatus Connection::prepare_printer_cache(compat::span<const std::uint8_t> bytes, bool spool) {
   const auto timeout = bridge::printers::rdpdr::decode_cache_prepare(bytes);
-  if (config_ && config_->proxy_type)
+  if (config_ && (config_->proxy_type || config_->gateway_enabled))
     return bridge::printers::rdpdr::CacheSetupStatus::refused;
 #ifdef BRIDGE_WITH_HOST_PRINTER_CORE
   if (spool) {
@@ -1013,6 +1105,8 @@ BOOL Connection::post_connect(freerdp *instance) {
       return FALSE;
     owner(instance).display_generation_ = 1;
     owner(instance).display_revision_ = owner(instance).dirty_.revision();
+    owner(instance).last_paint_at_ = std::chrono::steady_clock::now();
+    owner(instance).paint_time_valid_ = true;
   } catch (...) {
     return FALSE;
   }
@@ -1033,6 +1127,8 @@ BOOL Connection::resize(rdpContext *context) {
   self.avc_encoder_.reset();
   ++self.display_generation_;
   self.display_revision_ = self.dirty_.revision();
+  self.last_paint_at_ = std::chrono::steady_clock::now();
+  self.paint_time_valid_ = true;
   return TRUE;
 }
 BOOL Connection::begin_paint(rdpContext *context) {
@@ -1043,8 +1139,11 @@ BOOL Connection::end_paint(rdpContext *context) {
   const auto before = self.dirty_.revision();
   if (!media::end_gdi_paint(context->gdi, self.dirty_))
     return FALSE;
-  if (self.dirty_.revision() != before)
+  if (self.dirty_.revision() != before) {
     self.pipeline_stats_.paint();
+    self.last_paint_at_ = std::chrono::steady_clock::now();
+    self.paint_time_valid_ = true;
+  }
   return TRUE;
 }
 std::vector<std::uint8_t> Connection::pipeline_stats() {
@@ -1065,20 +1164,48 @@ bool Connection::capture(std::uint64_t request, ::bridge::compat::span<const std
   requested_avc_ = avc;
   force_idr_ = avc && (payload[8] == 1 || requested_revision_ == 0);
   frame_request_ = request;
+  frame_request_at_ = std::chrono::steady_clock::now();
+  media_seen_ = true;
+  notify_outstanding_ = false;
   if (!SetEvent(media_event_))
     throw ProtocolError();
   return true;
 }
+void Connection::notify_dirty() {
+  std::lock_guard lock(media_mutex_);
+  if (!connected_ || stopping_ || !media_seen_ || frame_request_ != 0 || notify_outstanding_)
+    return;
+  const auto snapshot = dirty_.snapshot();
+  if (snapshot.revision == 0 || snapshot.revision == last_frame_revision_)
+    return;
+  std::vector<std::uint8_t> payload;
+  append_be(payload, snapshot.revision, 8);
+  notify_outstanding_ = true;
+  send_({Kind::media_dirty, 0, std::move(payload)});
+}
 void Connection::capture_pending(bool ending) {
   std::lock_guard lock(media_mutex_);
-  const auto now = std::chrono::steady_clock::now();
-  if (!frame_request_ || (!ending && now < next_frame_))
+  const auto check = std::chrono::steady_clock::now();
+  if (!frame_request_ || (!ending && check < next_frame_))
     return;
   const auto fps = requested_avc_ ? config_->h264_fps : config_->jpeg_fps;
   const auto interval = std::chrono::milliseconds((1000 + fps - 1) / fps);
+  auto snapshot = dirty_.snapshot();
+  bool changed = !ending && (snapshot.revision != requested_revision_ || force_idr_);
+  if (!ending && changed && !force_idr_ && requested_revision_ != 0) {
+    // A short bounded settle joins consecutive paint callbacks from one visual
+    // update instead of encoding a partial frame and then rate-limiting its tail.
+    constexpr auto quiet = std::chrono::milliseconds(4);
+    constexpr auto maximum = std::chrono::milliseconds(8);
+    const auto deadline =
+        (std::min)(last_paint_at_ + quiet, frame_request_at_ + maximum);
+    if (check < deadline)
+      return;
+    snapshot = dirty_.snapshot();
+    changed = snapshot.revision != requested_revision_ || force_idr_;
+  }
+  const auto now = std::chrono::steady_clock::now();
   const auto *gdi = context_->gdi;
-  const auto snapshot = dirty_.snapshot();
-  const bool changed = !ending && (snapshot.revision != requested_revision_ || force_idr_);
   const auto timestamp = static_cast<std::uint64_t>(
       std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count());
   ::bridge::compat::span<const std::uint8_t> jpeg;
@@ -1114,6 +1241,7 @@ void Connection::capture_pending(bool ending) {
       std::vector<std::uint8_t> error;
       append_be(error, 4, 4);
       send_({Kind::error, frame_request_, std::move(error)});
+      last_frame_revision_ = snapshot.revision;
       frame_request_ = 0;
       avc_encoder_.reset(); // A failed predictive chain must restart from config/IDR.
       next_frame_ = now + interval;
@@ -1139,8 +1267,16 @@ void Connection::capture_pending(bool ending) {
     payload.insert(payload.end(), jpeg.begin(), jpeg.end());
   }
   send_({requested_avc_ ? Kind::frame_avc : Kind::frame, frame_request_, std::move(payload)});
+  if (changed && requested_revision_ != 0 && snapshot.revision != requested_revision_ &&
+      paint_time_valid_) {
+    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                             std::chrono::steady_clock::now() - last_paint_at_)
+                             .count();
+    pipeline_stats_.paint_send(elapsed > 0 ? static_cast<std::uint64_t>(elapsed) : 0);
+  }
   if (changed)
     dirty_.consume(snapshot.revision);
+  last_frame_revision_ = snapshot.revision;
   frame_request_ = 0;
   next_frame_ = now + interval;
 }
@@ -1672,10 +1808,29 @@ int Connection::verify(freerdp *instance, const BYTE *pem, std::size_t length, c
                        UINT16 port, DWORD flags) {
   auto &self = owner(instance);
   try {
-    const std::string *expected = nullptr;
-    if (self.config_)
-      expected = self.config_->server_name.empty() ? &self.config_->host : &self.config_->server_name;
-    if (!host || !expected || *expected != host || self.config_->port != port ||
+    if (!host || !self.config_) {
+      self.reason_ = RdpError::certificate;
+      return 0;
+    }
+    if ((flags & VERIFY_CERT_FLAG_GATEWAY) != 0) {
+      // Gateway identity is infrastructure trust, not the target peer and not
+      // eligible for target certificate prompts or persistent target trust.
+      if (!self.config_->gateway_enabled ||
+          flags != (VERIFY_CERT_FLAG_LEGACY | VERIFY_CERT_FLAG_GATEWAY) ||
+          self.config_->gateway_host != host || self.config_->gateway_port != port) {
+        self.reason_ = RdpError::certificate;
+        return 0;
+      }
+      const auto check = check_certificate({pem, length}, host);
+      if (check.flags != 0) {
+        self.reason_ = RdpError::certificate;
+        return 0;
+      }
+      return 1;
+    }
+    const std::string *expected =
+        self.config_->server_name.empty() ? &self.config_->host : &self.config_->server_name;
+    if (*expected != host || self.config_->port != port ||
         flags != VERIFY_CERT_FLAG_NONE || self.peer_reported_) {
       self.reason_ = RdpError::certificate;
       return 0; // Redirected endpoints require a separate policy.
@@ -1924,7 +2079,8 @@ void Connection::run() noexcept {
     if (clipboard_ && !clipboard_->pump())
       throw ProtocolError();
     const auto connected = !stopping_ && freerdp_connect(context_->instance);
-    if (!connected && config_->proxy_type && std::chrono::steady_clock::now() >= deadline)
+    if (!connected && (config_->proxy_type || config_->gateway_enabled) &&
+        std::chrono::steady_clock::now() >= deadline)
       timed_out_ = true;
     // The connect watchdog applies only until authentication/activation completes.
     watchdog.request_stop();
@@ -2060,6 +2216,7 @@ void Connection::run() noexcept {
         diagnostic_stage = 10;
         service_printer_cache();
         service_printer_resources();
+        notify_dirty();
         capture_pending();
       }
       connected_ = false;

@@ -127,7 +127,31 @@ test('thinclientDrives expands to the same explicit sandbox descriptors and refu
       },
     }),
   );
-  assert.throws(() => selectManagedDrives({ redirection: { printers: [] } }));
+  for (const redirection of [
+    { printers: [] },
+    { smartcards: [] },
+    { serial: [] },
+    { parallel: [] },
+    { usb: [] },
+    { staticChannels: [] },
+    { dynamicChannels: [] },
+  ])
+    assert.equal(selectManagedDrives({ redirection }), undefined);
+  for (const redirection of [
+    { printers: [{}] },
+    { serial: [{}] },
+    { parallel: [{}] },
+    { usb: [{}] },
+    { smartcards: [{}] },
+  ])
+    assert.throws(() => selectManagedDrives({ redirection }));
+  assert.deepEqual(
+    selectManagedDrives({
+      redirection: { drives: [], usb: [], serial: [] },
+    }),
+    undefined,
+  );
+  assert.throws(() => selectManagedDrives({ redirection: { usb: null } }));
   assert.throws(() =>
     selectManagedDrives({
       redirection: {

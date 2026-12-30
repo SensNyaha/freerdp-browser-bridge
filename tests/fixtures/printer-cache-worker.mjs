@@ -17,6 +17,7 @@ const mode = process.argv[2];
 if (
   ![
     'spool',
+    'no-spool',
     'burst',
     'verify-seed',
     'no-fence',
@@ -29,6 +30,7 @@ if (
 )
   process.exit(2);
 const spool = mode === 'spool';
+const fileService = spool || mode === 'no-spool';
 let initialized = false,
   prepared = false,
   opened = false,
@@ -50,7 +52,7 @@ function report() {
     'synthetic-cache',
     '3.32.1',
     '3.32.1',
-    spool ? 'linux' : 'fake',
+    fileService ? 'linux' : 'fake',
     'x64',
     'framed-pipes',
   ]) {
@@ -60,7 +62,14 @@ function report() {
     parts.push(size, bytes);
   }
   parts.push(
-    Buffer.from(spool ? '000100000001c400' : '0001000000004000', 'hex'),
+    Buffer.from(
+      spool
+        ? '000100000001c400'
+        : mode === 'no-spool'
+          ? '000100000000c400'
+          : '0001000000004000',
+      'hex',
+    ),
   );
   return Buffer.concat(parts);
 }
@@ -77,14 +86,15 @@ process.stdin.on('data', (bytes) => {
       try {
         if (packet.kind === Kind.Hello)
           send(Kind.HelloAck, packet.requestId, report());
-        else if (spool && packet.kind === Kind.FileCommand) {
+        else if (fileService && packet.kind === Kind.FileCommand) {
           const request = decodeFileRecord(packet.payload, false);
           const result = { ...request, argument: 0n, value: 0n };
           if (request.operation === 'initialize') {
             assert(!initialized && !prepared);
             initialized = true;
             result.id = 0n;
-          } else {
+          } else if (!spool) process.exit(2);
+          else {
             assert(setup && request.id === 17n);
             if (request.operation === 'open-spool') {
               assert(!opened);
@@ -219,8 +229,9 @@ process.stdin.on('data', (bytes) => {
             heartbeat.push(packet.requestId);
           } else send(Kind.HeartbeatAck, packet.requestId);
         } else if (packet.kind === Kind.Shutdown) {
-          if (spool) {
-            assert(!opened && sample > 0n);
+          if (fileService) {
+            if (spool) assert(!opened && sample > 0n);
+            else assert(initialized && !prepared);
             unlinkSync('.rdp-worker-owned');
           }
           if (!spool && setup && !['no-fence', 'after-fence'].includes(mode))

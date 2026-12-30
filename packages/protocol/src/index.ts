@@ -13,6 +13,7 @@ export * from './clipboard-html.js';
 export * from './clipboard-image.js';
 export * from './clipboard-chunk.js';
 export * from './files.js';
+export * from './host-drives.js';
 export * from './managed-drives.js';
 export * from './host-ports.js';
 export * from './device-inventory.js';
@@ -24,6 +25,7 @@ import { isIPv6 } from 'node:net';
 import { VERIFIED_PEER_BYTES } from './verified-peer.js';
 import {
   MAX_CONFIGURE_BYTES,
+  MAX_MANAGED_DRIVES,
   managedDriveDescriptors,
   type ManagedDriveDescriptor,
 } from './managed-drives.js';
@@ -33,6 +35,10 @@ import {
   type HostSerialDescriptor,
   type HostParallelDescriptor,
 } from './host-ports.js';
+import {
+  hostDriveDescriptors,
+  type HostDriveDescriptor,
+} from './host-drives.js';
 import { FILE_METADATA_BYTES, FILE_MAX_RECORD_BYTES } from './files.js';
 import { HOST_INVENTORY_MAX_BYTES } from './device-inventory.js';
 import {
@@ -144,6 +150,7 @@ export enum Kind {
   HostPortActivity = 67,
   ConnectWithPortAuditV2 = 68,
   HostPortActivityV2 = 69,
+  MediaDirty = 70,
 }
 
 export interface Packet {
@@ -195,13 +202,13 @@ function payloadLimit(kind: number): number {
     case Kind.DisplayUpdate:
       return DISPLAY_UPDATE_BYTES;
     case Kind.PipelineStatsAck:
-      return 64;
+      return 96;
     case Kind.CursorUpdate:
       return CURSOR_METADATA_BYTES + MAX_CURSOR_BYTES;
     case Kind.Configure:
       return MAX_CONFIGURE_BYTES;
     case Kind.Secret:
-      return 4610;
+      return 8196;
     case Kind.State:
       return 8;
     case Kind.Certificate:
@@ -211,6 +218,7 @@ function payloadLimit(kind: number): number {
     case Kind.CertificateDecision:
       return 41;
     case Kind.Capture:
+    case Kind.MediaDirty:
       return 8;
     case Kind.Frame:
       return MAX_JPEG_BYTES + 24;
@@ -321,6 +329,7 @@ export function decodeHeader(header: Buffer): {
     (kind === Kind.MicrophoneState && header.readBigUInt64BE(12) !== 0n) ||
     (kind === Kind.ClipboardState && header.readBigUInt64BE(12) !== 0n) ||
     (kind === Kind.PrinterJobReady && header.readBigUInt64BE(12) !== 0n) ||
+    (kind === Kind.MediaDirty && header.readBigUInt64BE(12) !== 0n) ||
     ((kind === Kind.HostPortActivity || kind === Kind.HostPortActivityV2) &&
       header.readBigUInt64BE(12) !== 0n) ||
     ((kind === Kind.ConnectWithPortAudit ||
@@ -467,6 +476,7 @@ export interface WorkerBuild {
     pipelineStats: boolean;
     cursor: boolean;
     videoQuality: boolean;
+    mediaDirtyNotify?: true;
     displayControl: boolean;
     touchInput: boolean;
     pcmOutput: boolean;
@@ -482,6 +492,7 @@ export interface WorkerBuild {
     clipboardImage?: true;
     fileService?: true;
     managedDrives?: true;
+    hostDrives?: true;
     xrdpLegacyDelete?: true;
     hostDeviceInventory?: true;
     verifiedPeer?: true;
@@ -494,6 +505,8 @@ export interface WorkerBuild {
     rdpProxy?: true;
     rdpProxyIpv6?: true;
     rdpProxyAuth?: true;
+    rdpGateway?: true;
+    rdpRestrictedAdmin?: true;
     rdpTlsSecurityLevel?: true;
     rdpServerName?: true;
     certificateValidity?: true;
@@ -546,16 +559,20 @@ export function decodeBuild(payload: Buffer): WorkerBuild {
   const transport = string();
   // Optional fixed schema-1 extension; old peers have no trailing bytes.
   let extensions = 0;
+  let extensions2 = 0;
   if (offset !== payload.length) {
     if (
-      payload.length - offset !== 8 ||
+      payload.length - offset < 8 ||
       payload.readUInt16BE(offset) !== 1 ||
       payload.readUInt16BE(offset + 2) !== 0
     )
       throw new ProtocolError();
     extensions = payload.readUInt32BE(offset + 4);
     if (
-      (extensions & ~268435455) !== 0 ||
+      (extensions & ~2147483647) !== 0 ||
+      ((extensions & 1073741824) !== 0 && !(capabilities & 4)) ||
+      ((extensions & 536870912) !== 0 && !(capabilities & 4)) ||
+      ((extensions & 268435456) !== 0 && !(capabilities & 4)) ||
       ((extensions & 134217728) !== 0 && !(capabilities & 4)) ||
       ((extensions & 16777216) !== 0 && !(capabilities & 4)) ||
       ((extensions & 33554432) !== 0 && !(capabilities & 4)) ||
@@ -596,6 +613,24 @@ export function decodeBuild(payload: Buffer): WorkerBuild {
     )
       throw new ProtocolError();
     offset += 8;
+    // Optional fixed schema-2 extension carries feature bits beyond the
+    // exhausted 32-bit schema-1 extension mask.
+    if (offset !== payload.length) {
+      if (
+        payload.length - offset !== 8 ||
+        payload.readUInt16BE(offset) !== 2 ||
+        payload.readUInt16BE(offset + 2) !== 0
+      )
+        throw new ProtocolError();
+      extensions2 = payload.readUInt32BE(offset + 4);
+      if (
+        (extensions2 & ~1) !== 0 ||
+        ((extensions2 & 1) !== 0 &&
+          (!(capabilities & 4) || !(extensions & 2048)))
+      )
+        throw new ProtocolError();
+      offset += 8;
+    }
   }
   if (
     offset !== payload.length ||
@@ -615,6 +650,9 @@ export function decodeBuild(payload: Buffer): WorkerBuild {
       pipelineStats: Boolean(capabilities & 64),
       cursor: Boolean(capabilities & 128),
       videoQuality: Boolean(capabilities & 256),
+      ...((extensions & 1073741824) !== 0
+        ? { mediaDirtyNotify: true as const }
+        : {}),
       displayControl: Boolean(capabilities & 512),
       touchInput: Boolean(capabilities & 2048),
       pcmOutput: Boolean(capabilities & 4096),
@@ -630,6 +668,7 @@ export function decodeBuild(payload: Buffer): WorkerBuild {
       ...((extensions & 512) !== 0 ? { clipboardImage: true as const } : {}),
       ...((extensions & 1024) !== 0 ? { fileService: true as const } : {}),
       ...((extensions & 2048) !== 0 ? { managedDrives: true as const } : {}),
+      ...((extensions2 & 1) !== 0 ? { hostDrives: true as const } : {}),
       ...((extensions & 4096) !== 0 ? { xrdpLegacyDelete: true as const } : {}),
       ...((extensions & 16384) !== 0 ? { verifiedPeer: true as const } : {}),
       ...((extensions & 65536) !== 0 ? { browserSpool: true as const } : {}),
@@ -638,6 +677,10 @@ export function decodeBuild(payload: Buffer): WorkerBuild {
       ...((extensions & 2097152) !== 0 ? { rdpProxy: true as const } : {}),
       ...((extensions & 4194304) !== 0 ? { rdpProxyIpv6: true as const } : {}),
       ...((extensions & 8388608) !== 0 ? { rdpProxyAuth: true as const } : {}),
+      ...((extensions & 268435456) !== 0 ? { rdpGateway: true as const } : {}),
+      ...((extensions & 536870912) !== 0
+        ? { rdpRestrictedAdmin: true as const }
+        : {}),
       ...((extensions & 16777216) !== 0
         ? { rdpTlsSecurityLevel: true as const }
         : {}),
@@ -704,10 +747,14 @@ export interface PipelineStats {
   encodeMaxUs: number;
   maxReadBatch: number;
   maxReadBatchUs: number;
+  paintToSendFrames: number;
+  paintToSendMeanUs: number;
+  paintToSendP95Us: number;
+  paintToSendMaxUs: number;
 }
 export function decodePipelineStats(payload: Buffer): PipelineStats {
-  if (payload.length !== 64) throw new ProtocolError();
-  const values = Array.from({ length: 8 }, (_, i) =>
+  if (payload.length !== 96) throw new ProtocolError();
+  const values = Array.from({ length: 12 }, (_, i) =>
     Number(payload.readBigUInt64BE(i * 8)),
   );
   if (values.some((value) => !Number.isSafeInteger(value)))
@@ -721,7 +768,15 @@ export function decodePipelineStats(payload: Buffer): PipelineStats {
     encodeMaxUs,
     maxReadBatch,
     maxReadBatchUs,
+    paintToSendFrames,
+    paintToSendMeanUs,
+    paintToSendP95Us,
+    paintToSendMaxUs,
   ] = values as [
+    number,
+    number,
+    number,
+    number,
     number,
     number,
     number,
@@ -734,7 +789,14 @@ export function decodePipelineStats(payload: Buffer): PipelineStats {
   if (
     encodeMeanUs > encodeMaxUs ||
     encodeP95Us > encodeMaxUs ||
-    maxReadBatch > rdpChecks
+    maxReadBatch > rdpChecks ||
+    paintToSendFrames > encodedFrames ||
+    paintToSendMeanUs > paintToSendMaxUs ||
+    paintToSendP95Us > paintToSendMaxUs ||
+    (paintToSendFrames === 0 &&
+      (paintToSendMeanUs !== 0 ||
+        paintToSendP95Us !== 0 ||
+        paintToSendMaxUs !== 0))
   )
     throw new ProtocolError();
   return {
@@ -746,6 +808,10 @@ export function decodePipelineStats(payload: Buffer): PipelineStats {
     encodeMaxUs,
     maxReadBatch,
     maxReadBatchUs,
+    paintToSendFrames,
+    paintToSendMeanUs,
+    paintToSendP95Us,
+    paintToSendMaxUs,
   };
 }
 
@@ -775,9 +841,19 @@ export function validRdpProxyHost(host: string): boolean {
 
 export interface ConnectionSettings {
   proxy?: { type: 'http' | 'socks5'; host: string; port: number; auth?: true };
+  restrictedAdmin?: 'password' | 'nt-hash';
+  gateway?: {
+    host: string;
+    port: number;
+    transport: 'auto' | 'http' | 'rpc';
+    mode: 'same' | 'separate' | 'access-token';
+    username?: string;
+    domain?: string;
+  };
   tlsSecurityLevel?: number;
   serverName?: string;
   drives?: ManagedDriveDescriptor[];
+  hostDrives?: readonly HostDriveDescriptor[];
   serial?: HostSerialDescriptor[];
   parallel?: HostParallelDescriptor[];
   host: string;
@@ -840,6 +916,65 @@ const freeRdpLogFilterPattern =
   /^[A-Za-z0-9_*-]+(?:\.[A-Za-z0-9_*-]+)*:(?:OFF|FATAL|ERROR|WARN|INFO|DEBUG|TRACE)$/;
 /** Versioned non-secret connection settings. Passwords use a separate message class. */
 export function encodeConnectionSettings(c: ConnectionSettings): Buffer {
+  const connectionBytes = (
+    value: unknown,
+    maximum: number,
+    allowEmpty = false,
+  ): Buffer => {
+    if (typeof value !== 'string' || (!allowEmpty && !value.length))
+      throw new ProtocolError();
+    const bytes = Buffer.from(value, 'utf8');
+    if (
+      bytes.length > maximum ||
+      value.includes('\0') ||
+      new TextDecoder('utf-8', { fatal: true }).decode(bytes) !== value
+    )
+      throw new ProtocolError();
+    return bytes;
+  };
+  const gateway = c.gateway;
+  if (gateway !== undefined) {
+    if (
+      !gateway ||
+      typeof gateway !== 'object' ||
+      Array.isArray(gateway) ||
+      c.proxy !== undefined ||
+      c.restrictedAdmin !== undefined ||
+      Object.keys(gateway).some(
+        (key) =>
+          !['host', 'port', 'transport', 'mode', 'username', 'domain'].includes(
+            key,
+          ),
+      ) ||
+      !validRdpProxyHost(gateway.host) ||
+      !Number.isInteger(gateway.port) ||
+      gateway.port < 1 ||
+      gateway.port > 65535 ||
+      !['auto', 'http', 'rpc'].includes(gateway.transport) ||
+      !['same', 'separate', 'access-token'].includes(gateway.mode)
+    )
+      throw new ProtocolError();
+    if (gateway.mode === 'separate') {
+      connectionBytes(gateway.username, 256);
+      if (gateway.domain !== undefined)
+        connectionBytes(gateway.domain, 256, true);
+    } else if (gateway.username !== undefined || gateway.domain !== undefined)
+      throw new ProtocolError();
+    if (typeof c.username !== 'string' || !c.username.length)
+      throw new ProtocolError();
+  }
+  const restrictedAdmin = c.restrictedAdmin;
+  if (restrictedAdmin !== undefined) {
+    if (
+      !['password', 'nt-hash'].includes(restrictedAdmin) ||
+      gateway !== undefined ||
+      c.proxy !== undefined ||
+      typeof c.username !== 'string' ||
+      !c.username.length ||
+      c.security === 2
+    )
+      throw new ProtocolError();
+  }
   let diagnostics = c.diagnostics;
   if (diagnostics !== undefined) {
     if (
@@ -938,46 +1073,56 @@ export function encodeConnectionSettings(c: ConnectionSettings): Buffer {
         !validRdpProxyHost(c.serverName)))
   )
     throw new ProtocolError();
-  const schema = diagnostics
-    ? 20
-    : c.tlsSecurityLevel !== undefined || c.serverName !== undefined
-      ? 19
-      : c.proxy !== undefined
-        ? c.proxy.auth
-          ? 18
-          : 17
-        : c.serial !== undefined || c.parallel !== undefined
-          ? 16
-          : c.drives !== undefined
-            ? 15
-            : c.clipboard?.image === true
-              ? 14
-              : c.clipboard?.html === true
-                ? 13
-                : c.ip !== undefined
-                  ? 12
-                  : c.performance !== undefined
-                    ? 11
-                    : c.clipboard
-                      ? 10
-                      : c.audioBuffer200
-                        ? 9
-                        : c.opusInput
-                          ? 8
-                          : c.pcmInput
-                            ? 7
-                            : c.opusOutput
-                              ? 6
-                              : c.pcmOutput
-                                ? 5
-                                : c.touch
-                                  ? 4
-                                  : c.dynamicResolution
-                                    ? 3
-                                    : c.videoQuality
-                                      ? 2
-                                      : 1;
+  const hostDrives =
+    c.hostDrives === undefined ? undefined : hostDriveDescriptors(c.hostDrives);
+  const schema =
+    hostDrives !== undefined
+      ? 24
+      : restrictedAdmin !== undefined
+        ? 22
+        : gateway
+          ? 21
+          : diagnostics
+            ? 20
+            : c.tlsSecurityLevel !== undefined || c.serverName !== undefined
+              ? 19
+              : c.proxy !== undefined
+                ? c.proxy.auth
+                  ? 18
+                  : 17
+                : c.serial !== undefined || c.parallel !== undefined
+                  ? 16
+                  : c.drives !== undefined
+                    ? 15
+                    : c.clipboard?.image === true
+                      ? 14
+                      : c.clipboard?.html === true
+                        ? 13
+                        : c.ip !== undefined
+                          ? 12
+                          : c.performance !== undefined
+                            ? 11
+                            : c.clipboard
+                              ? 10
+                              : c.audioBuffer200
+                                ? 9
+                                : c.opusInput
+                                  ? 8
+                                  : c.pcmInput
+                                    ? 7
+                                    : c.opusOutput
+                                      ? 6
+                                      : c.pcmOutput
+                                        ? 5
+                                        : c.touch
+                                          ? 4
+                                          : c.dynamicResolution
+                                            ? 3
+                                            : c.videoQuality
+                                              ? 2
+                                              : 1;
   const parts: Buffer[] = [Buffer.from([0, schema])];
+  let encodedManagedDrives: ManagedDriveDescriptor[] = [];
   for (const [value, maximum] of [
     [c.host, 253],
     [c.username, 256],
@@ -1102,6 +1247,7 @@ export function encodeConnectionSettings(c: ConnectionSettings): Buffer {
       schema >= 16 && c.drives === undefined
         ? []
         : managedDriveDescriptors(c.drives);
+    encodedManagedDrives = drives;
     const count = Buffer.alloc(2);
     count.writeUInt16BE(drives.length);
     parts.push(count);
@@ -1175,7 +1321,14 @@ export function encodeConnectionSettings(c: ConnectionSettings): Buffer {
       route.writeUInt16BE(host.length, 4);
       parts.push(route, Buffer.from(host, 'ascii'));
     } else {
-      if (schema !== 19 && schema !== 20) throw new ProtocolError();
+      if (
+        schema !== 19 &&
+        schema !== 20 &&
+        schema !== 21 &&
+        schema !== 22 &&
+        schema !== 24
+      )
+        throw new ProtocolError();
       parts.push(Buffer.alloc(6)); // Direct route: type/auth 0, port/host 0.
     }
   }
@@ -1186,13 +1339,12 @@ export function encodeConnectionSettings(c: ConnectionSettings): Buffer {
     length.writeUInt16BE(serverName.length);
     parts.push(length, serverName);
   }
-  if (schema >= 20 && diagnostics) {
+  if (schema >= 20) {
+    const selected = diagnostics ?? {};
     parts.push(
-      Buffer.from([
-        freeRdpLogLevelValues[diagnostics.freeRdpLogLevel ?? 'OFF'],
-      ]),
+      Buffer.from([freeRdpLogLevelValues[selected.freeRdpLogLevel ?? 'OFF']]),
     );
-    const filters = diagnostics.freeRdpLogFilters ?? [];
+    const filters = selected.freeRdpLogFilters ?? [];
     const count = Buffer.alloc(2);
     count.writeUInt16BE(filters.length);
     parts.push(count);
@@ -1201,6 +1353,76 @@ export function encodeConnectionSettings(c: ConnectionSettings): Buffer {
       const length = Buffer.alloc(2);
       length.writeUInt16BE(data.length);
       parts.push(length, data);
+    }
+  }
+  const encodeGateway = (
+    selected: NonNullable<ConnectionSettings['gateway']>,
+  ) => {
+    parts.push(
+      Buffer.from([
+        selected.mode === 'same' ? 0 : selected.mode === 'separate' ? 1 : 2,
+        selected.transport === 'auto'
+          ? 0
+          : selected.transport === 'http'
+            ? 1
+            : 2,
+      ]),
+    );
+    const port = Buffer.alloc(2);
+    port.writeUInt16BE(selected.port);
+    parts.push(port);
+    for (const [value, maximum, allowEmpty] of [
+      [selected.host, 253, false],
+      [
+        selected.mode === 'separate' ? selected.username : '',
+        256,
+        selected.mode !== 'separate',
+      ],
+      [selected.mode === 'separate' ? (selected.domain ?? '') : '', 256, true],
+    ] as const) {
+      const data = connectionBytes(value, maximum, allowEmpty);
+      const length = Buffer.alloc(2);
+      length.writeUInt16BE(data.length);
+      parts.push(length, data);
+    }
+  };
+  if (schema === 21 && gateway) encodeGateway(gateway);
+  if (schema === 22)
+    parts.push(Buffer.from([restrictedAdmin === 'nt-hash' ? 2 : 1]));
+  if (schema === 24 && hostDrives) {
+    if (encodedManagedDrives.length + hostDrives.length > MAX_MANAGED_DRIVES)
+      throw new ProtocolError();
+    const driveKeys = new Set<string>();
+    for (const drive of [...encodedManagedDrives, ...hostDrives]) {
+      const key = drive.name.slice(0, 7).toUpperCase();
+      if (driveKeys.has(key)) throw new ProtocolError();
+      driveKeys.add(key);
+    }
+    parts.push(Buffer.from([gateway ? 1 : 0]));
+    if (gateway) encodeGateway(gateway);
+    parts.push(
+      Buffer.from([
+        restrictedAdmin === 'nt-hash'
+          ? 2
+          : restrictedAdmin === 'password'
+            ? 1
+            : 0,
+      ]),
+    );
+    parts.push(Buffer.alloc(2)); // USB descriptor count: zero in this build.
+    const driveCount = Buffer.alloc(2);
+    driveCount.writeUInt16BE(hostDrives.length);
+    parts.push(driveCount);
+    for (const drive of hostDrives) {
+      const name = Buffer.from(drive.name, 'ascii');
+      const nameLength = Buffer.alloc(2);
+      nameLength.writeUInt16BE(name.length);
+      parts.push(nameLength, name);
+      const path = Buffer.from(drive.path, 'utf8');
+      const pathLength = Buffer.alloc(2);
+      pathLength.writeUInt16BE(path.length);
+      parts.push(pathLength, path);
+      parts.push(Buffer.from([drive.readOnly ? 1 : 0, 0]));
     }
   }
   const result = Buffer.concat(parts);
@@ -1246,6 +1468,12 @@ export function decodeConnectionState(payload: Buffer): NativeConnectionState {
   if (!state || !error || (state === 'failed') !== (error !== 'NONE'))
     throw new ProtocolError();
   return { state, error, nativeError: payload.readUInt32BE(4) };
+}
+export function decodeMediaDirty(payload: Buffer): bigint {
+  if (payload.length !== 8) throw new ProtocolError();
+  const revision = payload.readBigUInt64BE(0);
+  if (revision === 0n) throw new ProtocolError();
+  return revision;
 }
 export interface CertificatePrompt {
   challenge: string;

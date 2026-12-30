@@ -1,0 +1,159 @@
+name: FreeRDP smoke
+on:
+  pull_request:
+    paths:
+      - native/**
+      - packages/node-bridge/**
+      - packages/config/**
+      - packages/protocol/**
+      - tests/integration/freerdp-smoke.test.mjs
+      - tests/fixtures/rdp-tls.mjs
+      - scripts/build-bundled.mjs
+      - scripts/build-dependencies.mjs
+      - scripts/build-freerdp.mjs
+      - scripts/fetch-freerdp.mjs
+      - scripts/fetch-vcpkg.mjs
+      - scripts/fetch-standalone-input.mjs
+      - scripts/dependency-input.mjs
+      - scripts/freerdp-build-profile.mjs
+      - scripts/inspect-native-build.mjs
+      - scripts/msvc-env.cmd
+      - docker/gcc83-bundled-builder.*
+      - CMakeLists.txt
+      - CMakePresets.json
+      - package.json
+      - pnpm-lock.yaml
+      - .github/workflows/freerdp-smoke.yml
+  push:
+    branches: [master, main]
+    paths:
+      - native/**
+      - packages/node-bridge/**
+      - packages/config/**
+      - packages/protocol/**
+      - tests/integration/freerdp-smoke.test.mjs
+      - tests/fixtures/rdp-tls.mjs
+      - scripts/build-bundled.mjs
+      - scripts/build-dependencies.mjs
+      - scripts/build-freerdp.mjs
+      - scripts/fetch-freerdp.mjs
+      - scripts/fetch-vcpkg.mjs
+      - scripts/fetch-standalone-input.mjs
+      - scripts/dependency-input.mjs
+      - scripts/freerdp-build-profile.mjs
+      - scripts/inspect-native-build.mjs
+      - scripts/msvc-env.cmd
+      - docker/gcc83-bundled-builder.*
+      - CMakeLists.txt
+      - CMakePresets.json
+      - package.json
+      - pnpm-lock.yaml
+      - .github/workflows/freerdp-smoke.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: freerdp-smoke-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.11.0
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Prepare pinned Linux GCC 8.3 builder
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          context=build/gcc83-bundled-tools
+          test ! -L "$context"
+          mkdir -p "$context"
+          node scripts/fetch-standalone-input.mjs node-linux-x64-gnu
+          cp .tools/standalone-inputs/node-v24.21.0-linux-x64.tar.xz "$context/node.tar.xz"
+          cp docker/gcc83-bundled-builder.Dockerfile "$context/Dockerfile"
+          cp docker/gcc83-bundled-builder.dockerignore "$context/.dockerignore"
+          cp /etc/ssl/certs/ca-certificates.crt "$context/ca-certificates.crt"
+          curl --fail --silent --show-error --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 --retry 2 --retry-delay 2 --retry-max-time 180 --max-filesize 67108864 --output "$context/cmake.whl" \
+            https://files.pythonhosted.org/packages/59/e8/096984b89133681533650b9078c5ed1c5c9b534e869b5487f22d4de1935c/cmake-3.31.6-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+          curl --fail --silent --show-error --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 --retry 2 --retry-delay 2 --retry-max-time 180 --max-filesize 67108864 --output "$context/ninja.whl" \
+            https://files.pythonhosted.org/packages/eb/7a/455d2877fe6cf99886849c7f9755d897df32eaf3a0fba47b56e615f880f7/ninja-1.11.1.4-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.whl
+          curl --fail --silent --show-error --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 --retry 2 --retry-delay 2 --retry-max-time 180 --max-filesize 8388608 --output "$context/autoconf.tar.xz" \
+            https://ftp.gnu.org/gnu/autoconf/autoconf-2.72.tar.xz
+          sha256sum --check <<'HASHES'
+          1c8b05df0602365da91ee6a3336fe57525b137706c4ab5675498f662ae1dbcec  build/gcc83-bundled-tools/cmake.whl
+          096487995473320de7f65d622c3f1d16c3ad174797602218ca8c967f51ec38a0  build/gcc83-bundled-tools/ninja.whl
+          ba885c1319578d6c94d46e9b0dceb4014caafe2490e437a0dbca3f270a223f5a  build/gcc83-bundled-tools/autoconf.tar.xz
+          HASHES
+          docker build --platform linux/amd64 --tag freerdp-bridge-gcc83-bundled-tools "$context"
+      - uses: actions/cache@v4
+        if: runner.os == 'Windows'
+        with:
+          path: .tools/vcpkg-cache
+          key: bundled-${{ runner.os }}-msvc-${{ hashFiles('native/dependencies.json', 'native/vcpkg/**') }}
+      - uses: actions/cache/restore@v4
+        if: runner.os == 'Linux'
+        id: linux-dependencies
+        with:
+          path: .tools/vcpkg-cache
+          key: bundled-${{ runner.os }}-gcc83-buster-${{ hashFiles('native/dependencies.json', 'native/vcpkg/**', 'docker/gcc83-bundled-builder.*') }}
+      - name: Build and run Windows FreeRDP smoke
+        if: runner.os == 'Windows'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm build:dependencies
+          pnpm build:freerdp
+          pnpm build:freerdp-smoke
+          & 'C:\Program Files\Git\usr\bin\openssl.exe' version
+          node --test tests/integration/freerdp-smoke.test.mjs
+        env:
+          BRIDGE_TEST_BINARY_DIR: build/bundled
+          BRIDGE_FREERDP_SMOKE_REQUIRED: '1'
+      - name: Build and run Linux FreeRDP smoke at GCC 8.3 ABI
+        if: runner.os == 'Linux'
+        env:
+          npm_config_store_dir: ${{ github.workspace }}/.tools/pnpm-store
+        run: |
+          docker run --rm --init --cap-drop ALL --security-opt no-new-privileges \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp/bridge-builder-home --env CC=gcc --env CXX=g++ \
+            --env npm_config_store_dir \
+            --env VCPKG_MAX_CONCURRENCY=2 --env CMAKE_BUILD_PARALLEL_LEVEL=2 \
+            --volume "$PWD:$PWD" --workdir "$PWD" \
+            freerdp-bridge-gcc83-bundled-tools sh -eu -c '
+              mkdir -p "$HOME"
+              test "$(id -u)" -ne 0
+              grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status
+              test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
+              test "$(g++ -dumpfullversion)" = 8.3.0
+              test "$(node --version)" = v24.21.0
+              pnpm install --frozen-lockfile
+              pnpm build
+              pnpm build:dependencies
+              pnpm build:freerdp
+              pnpm build:freerdp-smoke
+              BRIDGE_TEST_BINARY_DIR=build/bundled \
+                BRIDGE_FREERDP_SMOKE_REQUIRED=1 \
+                LD_LIBRARY_PATH="$PWD/.deps/freerdp-install/lib:$PWD/.deps/installed/x64-linux-bundled/lib" \
+                node --test tests/integration/freerdp-smoke.test.mjs
+            '
+      - name: Save checked Linux dependency binaries
+        if: runner.os == 'Linux' && steps.linux-dependencies.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .tools/vcpkg-cache
+          key: ${{ steps.linux-dependencies.outputs.cache-primary-key }}

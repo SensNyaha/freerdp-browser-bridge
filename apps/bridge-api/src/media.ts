@@ -132,6 +132,9 @@ export function installMedia(
   let timer: NodeJS.Timeout | undefined;
   let lastPull = performance.now();
   let maxFps = 0;
+  const dirtyNotify = typeof lease.onMediaDirty === 'function';
+  let dirtyPending = false;
+  let dirtyUnsubscribe: (() => void) | undefined;
   let deadline: NodeJS.Timeout | undefined;
   let creditStarted: number | undefined;
   let cursorOffered = false,
@@ -193,17 +196,28 @@ export function installMedia(
     ws.close(1008, 'media unavailable');
   };
   const limit = MAX_JPEG_BYTES + 2059 + 128 + MAX_CURSOR_BYTES + 48;
-  const schedule = () => {
+  const armTimer = (delayMs: number) => {
     clearTimeout(timer);
     if (ws.readyState === WebSocket.OPEN)
       timer = setTimeout(
         () => {
           void pull();
         },
+        Math.max(0, delayMs),
+      );
+  };
+  const schedule = () => {
+    if (!dirtyNotify) {
+      armTimer(
         codec === 'h264'
-          ? Math.max(0, lastPull + Math.ceil(1000 / maxFps) - performance.now())
+          ? lastPull + Math.ceil(1000 / maxFps) - performance.now()
           : Math.ceil(1000 / maxFps),
       );
+      return;
+    }
+    // Event-capable workers wake us on dirty revisions. A slow unchanged poll
+    // only heals a missed notification and keeps a static desktop near-idle.
+    armTimer(1000);
   };
   const pull = async () => {
     if (
@@ -214,6 +228,7 @@ export function installMedia(
     )
       return;
     busy = true;
+    dirtyPending = false;
     lastPull = performance.now();
     const generation = latestDisplay?.generation;
     try {
@@ -231,7 +246,10 @@ export function installMedia(
       );
       if (ws.readyState !== WebSocket.OPEN) return;
       if (!frame || !changed || generation !== latestDisplay?.generation) {
-        schedule();
+        if (dirtyNotify && dirtyPending) {
+          dirtyPending = false;
+          armTimer(0);
+        } else schedule();
         return;
       }
       if (sequence > 0xfffffffc) {
@@ -253,7 +271,8 @@ export function installMedia(
       if (audio && !audio.canSendVideo()) {
         // The encoder already advanced: recover a discarded AVC unit with IDR.
         forceKeyframe = true;
-        schedule();
+        if (dirtyNotify) armTimer(0);
+        else schedule();
         return;
       }
       if (ws.bufferedAmount + bytes > limit) {
@@ -296,6 +315,19 @@ export function installMedia(
       busy = false;
     }
   };
+  if (dirtyNotify)
+    dirtyUnsubscribe = lease.onMediaDirty!(() => {
+      dirtyPending = true;
+      if (
+        !codec ||
+        busy ||
+        expectedAck !== undefined ||
+        ws.readyState !== WebSocket.OPEN
+      )
+        return;
+      clearTimeout(timer);
+      void pull();
+    });
   const negotiate = () => {
     if (ws.readyState !== WebSocket.OPEN) return;
     try {
@@ -401,7 +433,18 @@ export function installMedia(
       forceKeyframe = true;
       avcConfig = undefined;
       width = height = 0;
-      if (codec && !busy && expectedAck === undefined) schedule();
+      if (dirtyNotify) {
+        dirtyPending = true;
+        if (
+          codec &&
+          !busy &&
+          expectedAck === undefined &&
+          ws.readyState === WebSocket.OPEN
+        ) {
+          clearTimeout(timer);
+          void pull();
+        }
+      } else if (codec && !busy && expectedAck === undefined) schedule();
     }
   };
   deadline = setTimeout(
@@ -413,6 +456,9 @@ export function installMedia(
     microphone?.close();
     latestCursor = undefined;
     delete lease.cursor;
+    dirtyUnsubscribe?.();
+    dirtyUnsubscribe = undefined;
+    dirtyPending = false;
     releaseCredit(false);
     clearTimeout(timer);
     clearTimeout(deadline);
@@ -478,7 +524,10 @@ export function installMedia(
       forceKeyframe = true;
       avcConfig = undefined;
       width = height = 0;
-      schedule();
+      if (dirtyNotify) {
+        clearTimeout(timer);
+        void pull();
+      } else schedule();
     } else if (
       negotiated &&
       ack.Check(value) &&
@@ -488,7 +537,13 @@ export function installMedia(
       releaseCredit(true);
       clearTimeout(deadline);
       expectedAck = undefined;
-      schedule();
+      if (dirtyNotify) {
+        if (dirtyPending) {
+          dirtyPending = false;
+          clearTimeout(timer);
+          void pull();
+        } else schedule();
+      } else schedule();
     } else fail('MEDIA_PROTOCOL_ERROR');
   });
   return { cursor, display };

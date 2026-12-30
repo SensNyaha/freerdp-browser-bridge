@@ -80,6 +80,34 @@ TEST_CASE("AUDIN worker profile refuses short Open without consuming the negotia
   ready(parser);
   REQUIRE_FALSE(parser.inspect(open(479))->forward); // Reset preserves worker policy.
 }
+TEST_CASE("AUDIN worker profile applies the 10 ms minimum at the negotiated sample rate") {
+  AudinIngress parser(AudinCaptureProfile::worker);
+  version(parser);
+  REQUIRE(parser.inspect(offers({format(1, 16, 44100), format(2, 16, 44100)})));
+  REQUIRE(parser.format_count() == 2);
+  const auto refused = parser.inspect(open(440, 0, format(2, 16, 44100)));
+  REQUIRE(refused);
+  REQUIRE_FALSE(refused->forward);
+  REQUIRE(refused->kind == AudinPduKind::open);
+  REQUIRE(parser.phase() == AudinPhase::open);
+  const auto accepted = parser.inspect(open(441, 0, format(2, 16, 44100)));
+  REQUIRE(accepted);
+  REQUIRE(accepted->forward);
+  REQUIRE(parser.phase() == AudinPhase::recording);
+  const auto changed = parser.inspect(std::vector<std::uint8_t>{7, 1, 0, 0, 0});
+  REQUIRE(changed);
+  REQUIRE(changed->format_index == 1);
+  AudinIngress stereo48(AudinCaptureProfile::worker);
+  version(stereo48);
+  REQUIRE(stereo48.inspect(offers({format(2, 16, 44100), format(2, 16, 48000)})));
+  const auto refused48 = stereo48.inspect(open(441, 1, format(2, 16, 48000)));
+  REQUIRE(refused48);
+  REQUIRE_FALSE(refused48->forward);
+  const auto accepted48 = stereo48.inspect(open(480, 1, format(2, 16, 48000)));
+  REQUIRE(accepted48);
+  REQUIRE(accepted48->forward);
+}
+
 TEST_CASE("AUDIN worker profile validates complete Open before applying its cadence budget") {
   for (const unsigned frames : {480U, 481U, 960U, 4096U, 4800U}) {
     AudinIngress parser(AudinCaptureProfile::worker);
@@ -163,17 +191,21 @@ TEST_CASE("AUDIN ingress filters only consistent PCM without retaining server ex
   set(invalid_rate_bytes, 8, 123);
   auto data =
       offers({format(2, 24), format(1), format(2, 16, 48000, 6, 4), invalid_align,
-              invalid_rate_bytes, format(2), format(2, 16, 44100), format(2, 16, 48000, 1, 2)});
+              invalid_rate_bytes, format(2), format(2, 16, 44100), format(2, 16, 32000),
+              format(1, 16, 44100), format(2, 16, 48000, 1, 2)});
   data.insert(data.end(), {0xde, 0xad, 0xbe, 0xef}); // Legal arbitrary trailing ExtraData.
   const auto pdu = parser.inspect(data);
   REQUIRE(pdu);
   REQUIRE(pdu->forward);
-  REQUIRE(pdu->format_count == 2);
-  REQUIRE(pdu->bytes.size() == 45);
-  std::vector<std::uint8_t> expected{2, 2, 0, 0, 0, 45, 0, 0, 0};
+  REQUIRE(pdu->format_count == 4);
+  REQUIRE(pdu->bytes.size() == 81);
+  std::vector<std::uint8_t> expected{2, 4, 0, 0, 0, 81, 0, 0, 0};
   const auto mono = format(1), stereo = format(2);
+  const auto stereo44100 = format(2, 16, 44100), mono44100 = format(1, 16, 44100);
   expected.insert(expected.end(), mono.begin(), mono.end());
   expected.insert(expected.end(), stereo.begin(), stereo.end());
+  expected.insert(expected.end(), stereo44100.begin(), stereo44100.end());
+  expected.insert(expected.end(), mono44100.begin(), mono44100.end());
   REQUIRE(std::equal(expected.begin(), expected.end(), pdu->bytes.begin()));
   std::fill(data.begin(), data.end(), 0);
   REQUIRE(std::equal(expected.begin(), expected.end(), pdu->bytes.begin()));
@@ -221,7 +253,7 @@ TEST_CASE("AUDIN ingress limits format counts extras lengths and complete-record
 TEST_CASE("AUDIN ingress handles no common format without forwarding a zero table upstream") {
   AudinIngress parser;
   version(parser);
-  const auto pdu = parser.inspect(offers({format(2, 24), format(2, 16, 44100)}));
+  const auto pdu = parser.inspect(offers({format(2, 24), format(2, 16, 32000)}));
   REQUIRE(pdu);
   REQUIRE_FALSE(pdu->forward);
   REQUIRE(pdu->format_count == 0);

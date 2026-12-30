@@ -65,3 +65,13 @@ Clang ASan/UBSan/libFuzzer CI. No local Clang compiler is available (the Visual
 Studio LLVM directory contains formatting/tidy tools only); corpus generation
 ran locally, but the fuzz campaign/sanitizer gate has not run and is not counted
 as passing evidence.
+
+## Current update - iteration 546 (48/44.1 kHz offer filtering)
+
+Consistent PCM16 mono/stereo tables at 48000 and 44100 Hz are now retained;
+average bytes per second and block alignment must match the selected rate and
+channel count, while other rates remain omitted. Complete-record validation and
+canonical table copying are unchanged. Worker minimum Open frames are rate-aware
+(480 frames at 48 kHz, 441 frames at 44.1 kHz) while the compatibility profile
+keeps its 1..4,800-frame support. Live named Windows Server 2022 negotiation
+evidence is in [Iteration 546](ITERATION_546.md).

@@ -12,6 +12,7 @@ export function standaloneUpgradeSeed(version) {
   if (minor === 6 && patch === 0) return { version: '0.5.0', ref: 'v0.5.0' };
   if (minor === 7 && patch === 0) return { version: '0.6.0', ref: 'v0.6.0' };
   if (minor === 8 && patch === 0) return { version: '0.7.0', ref: 'v0.7.0' };
+  if (minor === 9 && patch === 0) return { version: '0.8.0', ref: 'v0.8.0' };
   if (patch === 0) throw new Error('STANDALONE_RELEASE_UPGRADE_SEED_REQUIRED');
   return {
     version: `0.${minor}.${patch - 1}`,

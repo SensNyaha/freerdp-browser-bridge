@@ -21,14 +21,17 @@ video record. The provider is libjpeg-turbo 3.2.0, profile quality (default 80),
 The fixed native JPEG destination is 8 MiB; overflows fail media rather than RDP.
 This bounds output, not the separately bounded FreeRDP framebuffer allocation.
 
-The browser transport also permits one unacknowledged video frame, polls no faster
-than once per 50 ms, and shares the media backlog limit of
-8 MiB + 2,059 + 128 + 589,872 bytes, including one independent [cursor shape](CURSOR.md).
-It stops requesting while waiting for browser acknowledgement. If decoding/rendering
-is slow, RDP updates are coalesced until credit returns; the next image uses the
-latest revision. JPEG frames are independent keyframes, so no predictive chain needs
-repair. Missing render ACK and initial negotiation each have a 5-second deadline.
-Media failure/invalid ACK closes the attachment and preserves the RDP session.
+The browser transport permits one unacknowledged video frame and shares the media
+backlog limit of 8 MiB + 2,059 + 128 + 589,872 bytes, including one independent
+[cursor shape](CURSOR.md). It stops requesting while waiting for browser
+acknowledgement. With private `mediaDirtyNotify`, dirty-revision wakeups trigger a
+pull as soon as credit is free and a changed frame can settle for up to 4 ms of
+paint quiet (8 ms maximum request age); the legacy 50 ms polling behavior remains
+for workers without the capability. If decoding/rendering is slow, RDP updates
+are coalesced until credit returns; the next image uses the latest revision. JPEG
+frames are independent keyframes, so no predictive chain needs repair. Missing
+render ACK and initial negotiation each have a 5-second deadline. Media
+failure/invalid ACK closes the attachment and preserves the RDP session.
 
 ## Negotiation and records
 
@@ -102,7 +105,13 @@ See ITERATION_005.md for actual test evidence.
 
 Codec/hardware selection, adaptive quality/FPS,
 broader cursor acceptance, input, audio, modern GFX and
-encode/queue latency instrumentation remain pending. Actual XRDP browser resize
+full encode/queue latency budget acceptance remain pending. Private
+`PIPELINE_STATS` reports bounded paint-to-send timing (see
+[IPC_FOUNDATION.md](IPC_FOUNDATION.md)); Iteration 542 measured the named Astra
+XRDP JPEG fallback at paint-to-send p95 51.182 ms static-text, 44.688 ms
+scrolling and 38.508 ms video, so this fallback still exceeds the 40 ms budget
+on static-text/scrolling while the primary H.264 path passes all three named
+scenes. Actual XRDP browser resize
 and restoration now pass through the opt-in [Display Control](DISPLAY_CONTROL.md)
 path with authoritative generations and transmitted ACK preservation. Windows-server
 resize and broader layouts remain unverified. No 30-minute

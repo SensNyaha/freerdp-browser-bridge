@@ -1191,6 +1191,23 @@ operation. This does not activate the public `drives` capability.
 [DOS attributes]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/ca28ec38-f155-4768-81d6-4bfeb8586fc9
 
 
+## XRDP early User Logged On ordering
+
+Some older XRDP servers (observed on Astra Linux 1.7.5 with XRDP 0.9.23.1)
+send `Server User Logged On` before `Server Capability Request`. The pinned
+FreeRDP client discards that early PDU before server capability flags are
+known, then reaches READY without announcing filesystem devices, leaving only
+`.clipboard` visible under `thinclient_drives`. The managed RDPDR static gate
+records the first four bytes of complete server packets across fragments,
+remembers an early User Logged On, and replays a fixed four-byte
+`RDPDR_CTYP_CORE`/`PAKID_CORE_USER_LOGGEDON` event only after the
+post-capability server Client ID Confirm. A proper post-capability User Logged
+On cancels the replay; re-announce, failure and disconnect clear it. Normal
+servers do not trigger it. This adds no wire layout, configuration option,
+argv or queue payload buffer. It is covered by the five-section gate test and
+the live Astra Linux 1.7.5 combined-load run ([Iteration 535](ITERATION_535.md)).
+Other older-server profiles remain open.
+
 ## XRDP legacy delete policy
 
 Some XRDP servers use metadata-only handles for unlink/rmdir, omitting DELETE

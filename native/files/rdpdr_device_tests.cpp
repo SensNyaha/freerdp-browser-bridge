@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <freerdp/client.h>
 #include <future>
+#include <memory>
 #include <stdexcept>
 #include <winpr/nt.h>
 #ifdef _WIN32
@@ -581,6 +582,8 @@ struct SyntheticChannel {
   LPVOID handle = nullptr;
   DWORD channel = 0;
   std::array<Buffer, 65> buffers;
+  std::vector<std::vector<BYTE>> inbound;
+  std::vector<UINT> inbound_flags;
   unsigned releases = 0, duplicate_releases = 0, not_wiped = 0, terminations = 0, received = 0;
   static BOOL VCAPITYPE entry(PCHANNEL_ENTRY_POINTS_EX points, LPVOID handle) {
     auto *self = selected;if (!self) return FALSE;
@@ -598,9 +601,15 @@ struct SyntheticChannel {
       (void)self.api.pVirtualChannelCloseEx(self.handle, self.channel);self.channel = 0;
     } else if (event == CHANNEL_EVENT_TERMINATED) ++self.terminations;
   }
-  static void VCAPITYPE open(LPVOID user, DWORD, UINT event, LPVOID data, UINT, UINT, UINT) {
+  static void VCAPITYPE open(LPVOID user, DWORD, UINT event, LPVOID data, UINT size, UINT, UINT flags) {
     auto &self = *static_cast<SyntheticChannel *>(user);
-    if (event == CHANNEL_EVENT_DATA_RECEIVED) { ++self.received;return; }
+    if (event == CHANNEL_EVENT_DATA_RECEIVED) {
+      ++self.received;
+      const auto *bytes = static_cast<const BYTE *>(data);
+      self.inbound.emplace_back(bytes, bytes + size);
+      self.inbound_flags.push_back(flags);
+      return;
+    }
     if (event != CHANNEL_EVENT_WRITE_COMPLETE && event != CHANNEL_EVENT_WRITE_CANCELLED) return;
     auto &buffer = *static_cast<Buffer *>(static_cast<wStream *>(data));
     if (!buffer.active) { ++self.duplicate_releases;return; }
@@ -747,6 +756,81 @@ TEST_CASE("Public RDPDR SVC bounds ingress before SDK allocation and keeps the o
     for (unsigned i = 0; i < 64; ++i) f.host.send({1, 2, 3, 4});
     REQUIRE(f.plugin.received == 64);
     f.host.send({1, 2, 3, 4});REQUIRE(f.plugin.received == 64);REQUIRE(f.gate.stats()->failed);
+  }
+}
+TEST_CASE("Static RDPDR gate replays an early server user-logon only after capability exchange") {
+  const auto make_fixture = [] { return std::make_unique<SyntheticFixture>(); };
+  auto core = [](UINT16 packet, std::size_t extra = 0) {
+    std::vector<BYTE> bytes{0x72, 0x44, static_cast<BYTE>(packet & 0xffU),
+                            static_cast<BYTE>((packet >> 8U) & 0xffU)};
+    bytes.resize(bytes.size() + extra, 0x5a);
+    return bytes;
+  };
+  const auto logged_on = core(PAKID_CORE_USER_LOGGEDON);
+  auto expect_logged_on = [&](const std::vector<BYTE> &packet) {
+    REQUIRE(packet == logged_on);
+  };
+  SECTION("xrdp legacy order replays after server client-id confirmation") {
+    auto owner = make_fixture();
+    auto &f = *owner;
+    f.host.send(core(PAKID_CORE_SERVER_ANNOUNCE, 8));
+    f.host.send(logged_on);
+    f.host.send(core(PAKID_CORE_SERVER_CAPABILITY, 80));
+    REQUIRE(f.plugin.inbound.size() == 3);
+    f.host.send(core(PAKID_CORE_CLIENTID_CONFIRM, 8));
+    REQUIRE(f.plugin.inbound.size() == 5);
+    REQUIRE(f.plugin.inbound[3] == core(PAKID_CORE_CLIENTID_CONFIRM, 8));
+    expect_logged_on(f.plugin.inbound[4]);
+    REQUIRE((f.plugin.inbound_flags[4] & (CHANNEL_FLAG_FIRST | CHANNEL_FLAG_LAST)) ==
+            (CHANNEL_FLAG_FIRST | CHANNEL_FLAG_LAST));
+    f.host.send(core(PAKID_CORE_CLIENTID_CONFIRM, 8));
+    REQUIRE(f.plugin.inbound.size() == 6);
+    REQUIRE_FALSE(f.plugin.inbound.back() == logged_on);
+  }
+  SECTION("fragmented early user-logon is recognized and replayed once") {
+    auto owner = make_fixture();
+    auto &f = *owner;
+    f.host.send(core(PAKID_CORE_SERVER_ANNOUNCE, 8));
+    f.host.send(std::vector<BYTE>(logged_on.begin(), logged_on.begin() + 2), 4, CHANNEL_FLAG_FIRST);
+    f.host.send(std::vector<BYTE>(logged_on.begin() + 2, logged_on.end()), 4, CHANNEL_FLAG_LAST);
+    f.host.send(core(PAKID_CORE_SERVER_CAPABILITY, 80));
+    f.host.send(core(PAKID_CORE_CLIENTID_CONFIRM, 8));
+    REQUIRE(f.plugin.inbound.size() == 6);
+    expect_logged_on(f.plugin.inbound[5]);
+  }
+  SECTION("normal order and a late user-logon do not synthesize duplicates") {
+    auto owner = make_fixture();
+    auto &f = *owner;
+    f.host.send(core(PAKID_CORE_SERVER_ANNOUNCE, 8));
+    f.host.send(core(PAKID_CORE_SERVER_CAPABILITY, 80));
+    f.host.send(core(PAKID_CORE_CLIENTID_CONFIRM, 8));
+    f.host.send(logged_on);
+    REQUIRE(f.plugin.inbound.size() == 4);
+    expect_logged_on(f.plugin.inbound.back());
+  }
+  SECTION("proper user-logon after capabilities cancels legacy replay") {
+    auto owner = make_fixture();
+    auto &f = *owner;
+    f.host.send(core(PAKID_CORE_SERVER_ANNOUNCE, 8));
+    f.host.send(logged_on);
+    f.host.send(core(PAKID_CORE_SERVER_CAPABILITY, 80));
+    f.host.send(logged_on);
+    f.host.send(core(PAKID_CORE_CLIENTID_CONFIRM, 8));
+    REQUIRE(f.plugin.inbound.size() == 5);
+    expect_logged_on(f.plugin.inbound[3]);
+    REQUIRE(f.plugin.inbound.back() == core(PAKID_CORE_CLIENTID_CONFIRM, 8));
+  }
+  SECTION("re-announce clears an unconfirmed legacy exchange") {
+    auto owner = make_fixture();
+    auto &f = *owner;
+    f.host.send(core(PAKID_CORE_SERVER_ANNOUNCE, 8));
+    f.host.send(logged_on);
+    f.host.send(core(PAKID_CORE_SERVER_CAPABILITY, 80));
+    f.host.send(core(PAKID_CORE_SERVER_ANNOUNCE, 8));
+    f.host.send(core(PAKID_CORE_SERVER_CAPABILITY, 80));
+    f.host.send(core(PAKID_CORE_CLIENTID_CONFIRM, 8));
+    REQUIRE(f.plugin.inbound.size() == 6);
+    REQUIRE_FALSE(f.plugin.inbound.back() == logged_on);
   }
 }
 TEST_CASE("RDPDR polling and callbacks share one clock domain and clock failure refuses safely") {

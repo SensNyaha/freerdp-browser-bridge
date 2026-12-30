@@ -1,8 +1,11 @@
 # Building the foundation
 
-Current public release is **0.7.0**. The inventory feature and release branches
-are merged; exact npm and standalone distribution acceptance is complete.
-[Public sources, installer profiles and remaining limits](RELEASE_0_7_0.md#public-delivery).
+Current public release is **0.8.0**. The scoped connection-core release and final
+public delivery are complete; fresh public registry-only consumers and final
+public DEB/RPM Astra/RED OS upgrades pass, while prepublication exact-archive
+consumers, native/compiler CTest and SBOM/secret audits remain separately
+recorded source/build evidence.
+[Public sources, final files and remaining limits](RELEASE_0_8_0.md#public-delivery).
 Older version-specific checkpoints below retain their original scope.
 
 For current installation, architecture and release reading paths start with the
@@ -61,6 +64,21 @@ default Ubuntu compiler and MSVC; exact GCC 8.3 remains a separate workflow.
 The GCC 11 compiler/foundation job runs on Ubuntu, so its success must not be
 reported as actual RED OS 7.3/GCC 11 platform acceptance. Named runtime/lab
 results retain their own target OS, compiler and artifact identities.
+
+The automatic [FreeRDP smoke workflow](../.github/workflows/freerdp-smoke.yml)
+runs for connection, IPC, protocol, native and build changes on pull requests
+and pushes to `master`/`main` (and can be dispatched manually). It builds the
+pinned FreeRDP 3.32.1 worker on Windows/MSVC and Linux at the GCC 8.3.0/glibc
+2.28 baseline with the same pinned dependency cache and builder inputs as
+`bundled-native`, using `pnpm build:freerdp-smoke` (the configured bundled build
+limited to the worker and Windows runtime-directory helper). It then runs
+`tests/integration/freerdp-smoke.test.mjs` with
+`BRIDGE_FREERDP_SMOKE_REQUIRED=1`: linked worker startup/heartbeat, strict and
+prompt certificate refusal without application bytes, close during a pending
+certificate prompt, joined process exit and empty runtime cleanup. The full
+`bundled-native` workflow remains the manual packaging, SBOM, consumer and
+restricted-service acceptance path; successful smoke does not replace those
+checks.
 
 ## Windows MSI physical-full CI
 
@@ -2161,13 +2179,20 @@ establish that route. The native negotiation footer still follows joined close.
 Each bounded listening preview also awaits one existing native pipeline query
 before cleanup and emits schema-1 `lab.browser.native-pipeline`. Its `stats`
 contains only `rdpChecks`, `paints`, `encodedFrames`, `encodeMeanUs`,
-`encodeP95Us`, `encodeMaxUs`, `maxReadBatch` and `maxReadBatchUs`, or `null`
-when unsupported, closed, refused or unavailable. The existing native request
-deadline owns the query; the helper adds no retry, polling or detached timeout.
-Encode p95 covers the latest 128 encoded frames; mean/max and the other
-counters/maxima cover the worker lifetime. These describe video work, without
-identifying the cause or time of a particular audio pause. They exclude audio
-codec work, event waits, Node/browser processing and end-to-end latency.
+`encodeP95Us`, `encodeMaxUs`, `maxReadBatch`, `maxReadBatchUs`,
+`paintToSendFrames`, `paintToSendMeanUs`, `paintToSendP95Us` and
+`paintToSendMaxUs`, or `null` when unsupported, closed, refused or unavailable.
+The existing native request deadline owns the query; the helper adds no retry,
+polling or detached timeout. Encode and paint-to-send p95 cover the latest
+128 frames of their respective windows; mean/max and the other counters/maxima
+cover the worker lifetime. paint-to-send runs from the latest actual dirty
+paint through capture wait (including the bounded paint settle and FPS pacing),
+encode, serialization and worker IPC send, after the initial attachment frame.
+These describe video work, without identifying the cause or time of a
+particular audio pause. They exclude audio codec work, Node/browser processing
+and end-to-end latency. Iteration 542 adds private `MEDIA_DIRTY` wakeups and a
+4 ms quiet / 8 ms maximum capture settle; [Iteration 542](ITERATION_542.md)
+records the named Astra XRDP H.264/JPEG results per scene.
 [Collection verification](history/iterations/351-400.md#iteration-374).
 
 For a separately authorized fixed-source Windows test, use

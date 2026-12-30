@@ -52,6 +52,9 @@ struct SoftwareH264Encoder::State {
     parameters.bEnableLongTermReference = false;
     parameters.bPrefixNalAddingCtrl = parameters.bEnableSSEI = false;
     parameters.bEnableDenoise = false;
+    parameters.bEnableSceneChangeDetect = false;
+    parameters.bEnableBackgroundDetection = false;
+    parameters.bEnableAdaptiveQuant = false;
     parameters.bEnableFrameCroppingFlag = true;
     parameters.iEntropyCodingModeFlag = 0; // Baseline CAVLC, no B-frames.
     parameters.eSpsPpsIdStrategy = CONSTANT_ID;
@@ -85,30 +88,36 @@ struct SoftwareH264Encoder::State {
   }
   void convert(const VideoFrame &frame) {
     const auto pixels = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    const auto chroma_width = static_cast<std::size_t>(width / 2);
     auto *y_plane = yuv.data(), *u_plane = y_plane + pixels, *v_plane = u_plane + pixels / 4;
-    const auto byte = [](int value) {
-      return static_cast<std::uint8_t>(std::clamp(value, 0, 255));
-    };
     for (int y = 0; y < height; y += 2) {
+      const auto *row0 = frame.bgra.data() + static_cast<std::size_t>(y) * frame.stride;
+      const auto *row1 = row0 + frame.stride;
+      auto *y0 = y_plane + static_cast<std::size_t>(y) * width;
+      auto *y1 = y0 + width;
+      const auto chroma_row = static_cast<std::size_t>(y / 2) * chroma_width;
       for (int x = 0; x < width; x += 2) {
-        int r_sum = 0, g_sum = 0, b_sum = 0;
-        for (int dy = 0; dy < 2; ++dy)
-          for (int dx = 0; dx < 2; ++dx) {
-            const auto source =
-                static_cast<std::size_t>(y + dy) * static_cast<std::size_t>(frame.stride) +
-                static_cast<std::size_t>(x + dx) * 4;
-            const int b = frame.bgra[source], g = frame.bgra[source + 1],
-                      r = frame.bgra[source + 2];
-            y_plane[static_cast<std::size_t>((y + dy) * width + x + dx)] =
-                byte(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
-            r_sum += r;
-            g_sum += g;
-            b_sum += b;
-          }
-        const int r = (r_sum + 2) / 4, g = (g_sum + 2) / 4, b = (b_sum + 2) / 4;
-        const auto uv = static_cast<std::size_t>((y / 2) * (width / 2) + x / 2);
-        u_plane[uv] = byte(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
-        v_plane[uv] = byte(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+        const auto *p00 = row0 + static_cast<std::size_t>(x) * 4;
+        const auto *p01 = p00 + 4;
+        const auto *p10 = row1 + static_cast<std::size_t>(x) * 4;
+        const auto *p11 = p10 + 4;
+        const int b00 = p00[0], g00 = p00[1], r00 = p00[2];
+        const int b01 = p01[0], g01 = p01[1], r01 = p01[2];
+        const int b10 = p10[0], g10 = p10[1], r10 = p10[2];
+        const int b11 = p11[0], g11 = p11[1], r11 = p11[2];
+        // Limited-range Rec.601; all intermediate results stay in 16..240.
+        y0[x] = static_cast<std::uint8_t>(((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16);
+        y0[x + 1] =
+            static_cast<std::uint8_t>(((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16);
+        y1[x] = static_cast<std::uint8_t>(((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16);
+        y1[x + 1] =
+            static_cast<std::uint8_t>(((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16);
+        const int r = (r00 + r01 + r10 + r11 + 2) >> 2;
+        const int g = (g00 + g01 + g10 + g11 + 2) >> 2;
+        const int b = (b00 + b01 + b10 + b11 + 2) >> 2;
+        const auto uv = chroma_row + static_cast<std::size_t>(x / 2);
+        u_plane[uv] = static_cast<std::uint8_t>(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
+        v_plane[uv] = static_cast<std::uint8_t>(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
       }
     }
   }

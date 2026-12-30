@@ -9,12 +9,27 @@ export function selectManagedDrives(
 ): ManagedDriveDescriptor[] | undefined {
   const r = config.redirection;
   if (!r) return;
+  const emptyOptional = new Set([
+    'printers',
+    'smartcards',
+    'serial',
+    'parallel',
+    'usb',
+    'staticChannels',
+    'dynamicChannels',
+  ]);
   if (
-    Object.keys(r).some((key) => !['drives', 'thinclientDrives'].includes(key))
+    Object.keys(r).some((key) => {
+      if (key === 'drives' || key === 'thinclientDrives') return false;
+      if (!emptyOptional.has(key)) return true;
+      const value = (r as Record<string, unknown>)[key];
+      return !Array.isArray(value) || value.length !== 0;
+    })
   )
     throw new Error('Unsupported redirection');
   const values: ManagedDriveDescriptor[] = [];
   for (const drive of r.drives ?? []) {
+    if (drive.source.kind === 'host-drive') continue;
     if (drive.source.kind !== 'session-sandbox')
       throw new Error('Unsupported drive source');
     values.push({

@@ -161,6 +161,26 @@ TEST_CASE("Printer cache output owns bounded FIFO copies and its final fence can
   REQUIRE(queue->stats().bytes == 0);
   REQUIRE_FALSE(queue->take());
 }
+TEST_CASE("Media dirty wakeups validate revisions and coalesce in one bounded latest slot") {
+  OutputQueue queue;
+  std::array<std::uint8_t, 8> first{}, second{};
+  first[7] = 4;
+  second[7] = 9;
+  REQUIRE(queue.push(Kind::media_dirty, 1, first) == EnqueueStatus::invalid);
+  REQUIRE(queue.push(Kind::media_dirty, 0, std::array<std::uint8_t, 7>{}) ==
+          EnqueueStatus::invalid);
+  REQUIRE(queue.push(Kind::media_dirty, 0, std::array<std::uint8_t, 8>{}) ==
+          EnqueueStatus::invalid);
+  REQUIRE(queue.push(Kind::media_dirty, 0, first) == EnqueueStatus::accepted);
+  REQUIRE(queue.push(Kind::media_dirty, 0, second) == EnqueueStatus::accepted);
+  REQUIRE(queue.stats().replaced_media_dirty == 1);
+  REQUIRE(queue.stats().records == 1);
+  const auto packet = queue.take();
+  REQUIRE(packet);
+  REQUIRE(packet->request_id == 0);
+  REQUIRE(packet->payload == std::vector<std::uint8_t>(second.begin(), second.end()));
+  REQUIRE_FALSE(queue.take());
+}
 TEST_CASE("Output latest audio replaces with discontinuity and removes stale epochs atomically") {
   OutputQueue queue;
   REQUIRE(push(queue, pcm(1, 0, true)) == EnqueueStatus::invalid);
@@ -273,6 +293,8 @@ TEST_CASE("Output refusal validates limits and direction before ownership; exact
                                          0, 1, 0, 65536, std::vector<std::uint8_t>(65536)}, true);
   REQUIRE(queue->push(Kind::file_result, 78, file_reply) == EnqueueStatus::accepted);
   REQUIRE(queue->push(Kind::file_result, 79, file_reply) == EnqueueStatus::full);
+  REQUIRE(queue->push(Kind::media_dirty, 0, std::array<std::uint8_t, 8>{0, 0, 0, 0, 0, 0, 0, 1}) ==
+          EnqueueStatus::accepted);
   // Exercise all independently bounded lanes, including full-size cache Add.
   std::vector<std::uint8_t> cached;
   const auto le32 = [&](std::uint32_t value) {
@@ -296,7 +318,7 @@ TEST_CASE("Output refusal validates limits and direction before ownership; exact
     REQUIRE(queue->push(Kind::hello_ack, i, std::array<std::uint8_t, 4096>{}) ==
             EnqueueStatus::accepted);
   REQUIRE(queue->stats().records == OutputQueue::max_records);
-  constexpr auto maximum_bytes = 26091195 + OutputQueue::cache_capacity *
+  constexpr auto maximum_bytes = 26091195 + 8 + header_bytes + OutputQueue::cache_capacity *
       (::bridge::printers::rdpdr::maximum_cache_event + header_bytes);
   REQUIRE(queue->stats().bytes == maximum_bytes);
   REQUIRE(queue->stats().high_water_bytes == maximum_bytes);

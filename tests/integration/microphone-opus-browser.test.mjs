@@ -69,7 +69,8 @@ test(
           },
         });
         try {
-          for (let index = 0; index < 5; ++index) {
+          const count = 30;
+          for (let index = 0; index < count; ++index) {
             const pcm = new Uint8Array(3840),
               view = new DataView(pcm.buffer);
             for (let frame = 0; frame < 960; ++frame) {
@@ -79,12 +80,12 @@ test(
             const completed = new Promise((done) => {
               resolve = done;
             });
-            const timestampUs = index === 4 ? 200000n : BigInt(index) * 20000n;
+            const timestampUs = BigInt(index) * 20000n;
             if (
               !encoder.encode({
                 epoch: 1n,
                 timestampUs,
-                discontinuity: index === 0 || index === 4,
+                discontinuity: index === 0 || index === count - 1,
                 pcm,
               })
             )
@@ -100,14 +101,14 @@ test(
         }
       });
       assert.equal(result.failed, 0);
-      assert.equal(result.units.length, 5);
+      assert.equal(result.units.length, 30);
       assert.deepEqual(
         result.units.map((unit) => unit.timestampUs),
-        ['0', '20000', '40000', '60000', '200000'],
+        Array.from({ length: 30 }, (_, index) => String(index * 20000)),
       );
       assert.deepEqual(
         result.units.map((unit) => unit.discontinuity),
-        [true, false, false, false, true],
+        Array.from({ length: 30 }, (_, index) => index === 0 || index === 29),
       );
       for (const unit of result.units) {
         assert.equal(unit.epoch, '1');
@@ -115,8 +116,8 @@ test(
         assert.ok(unit.bytes >= 2 && unit.bytes <= 1275);
         assert.ok(unit.lookahead >= 0 && unit.lookahead <= 960);
       }
-      assert.equal(result.stats.inputs, 5);
-      assert.equal(result.stats.delivered, 5);
+      assert.equal(result.stats.inputs, 30);
+      assert.equal(result.stats.delivered, 30);
       assert.equal(result.stats.closed, true);
       assert.equal(result.stats.failed, false);
     } finally {

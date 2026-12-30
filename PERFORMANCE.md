@@ -110,8 +110,13 @@ Local forwarding samples require every configuration/image record to finish
 successfully; partial write failures cannot contribute a successful sample.
 [Regression evidence](docs/history/iterations/351-400.md#iteration-366).
 The stages overlap and cannot be summed into an end-to-end bridge latency number.
-Framebuffer dirty-to-send age, independent queue delays, controlled scene replay,
-CPU/RSS and the existing full performance/soak gates remain pending.
+Private worker `PIPELINE_STATS` now also returns a bounded recent
+paint-to-send window (latest dirty-paint timestamp through capture wait,
+encode, serialization and worker IPC send; 12-field 96-byte diagnostic).
+[Iteration 541](docs/ITERATION_541.md) adds live Astra XRDP static-text,
+scrolling and video browser measurements. Independent queue delays and the
+full CPU/RSS and performance/soak gates remain open; the framebuffer-to-packet
+p95 budget is still missed on static-text/scrolling scenes (see section 15).
 
 ## 11. Microphone transport timing instrumentation
 
@@ -201,3 +206,40 @@ sample totals must not be compared as throughput with earlier runs. Shared
 policy deadline remain unchanged. This accepts the named local unconnected
 control only; connected/OS-failure/sustained capacity and Release adoption
 remain separate. [Ownership and evidence](docs/history/iterations/351-400.md#iteration-378).
+
+## 15. Live scene latency measurement (Iterations 541-542)
+
+A Windows-hosted Edge/Playwright probe (`build/current-validation/gfx04-probe.mjs`,
+ignored) measured Astra Linux 1.7.5 XRDP 1920x1080 scenes with a fresh session
+and page per scene (8 s after 1.2 s warm-up) using the rebuilt bundled worker
+and the private paint-to-send diagnostic. Scenes were static-text and scrolling
+`xterm` and a 900x650 `glxgears` video scene. Iteration 541 recorded the initial
+measurements and miss: H.264 paint-to-send p95 49.64 ms static-text, 44.40 ms
+scrolling and 35.69 ms video; JPEG 81.56 / 51.49 / 36.04 ms.
+[Iteration 541 details](docs/ITERATION_541.md).
+
+Iteration 542 adds bounded private `MEDIA_DIRTY` wakeups, a 4 ms quiet / 8 ms
+maximum capture settle, a faster BGRA-to-I420 conversion and latency-oriented
+OpenH264 options. Two fresh H.264 runs on the same named Astra profile (8 s per
+scene, bundled worker SHA-256
+`7d422bbfe87b603a05a603a1c241c546ed56ffa74c34745057a8d28b8669144b`)
+recorded:
+
+| Scene | H.264 paint-to-send p95 run A / run B | H.264 decode/render p95 | H.264 browser queue p95 | JPEG paint-to-send p95 |
+| --- | ---: | ---: | ---: | ---: |
+| static-text | 35.687 / 37.211 ms | 1.8 / 2.2 ms | 0.2 ms | **51.182 ms** |
+| scrolling | 35.098 / 36.974 ms | 1.7 ms | 0.2 ms | **44.688 ms** |
+| video | 34.165 / 32.028 ms | 1.6 / 1.7 ms | 0.2 ms | 38.508 ms |
+
+Same-host Node-to-browser cursor-state transport p95 was 2 ms for H.264
+(3-6 ms for JPEG), browser JPEG decode/render p95 was 15.9-19.2 ms and browser
+queue p95 0.8-2.1 ms. All nine final-scene runs had `failure: null`,
+`secretLeaked: false`, joined cleanup and zero runtime leftovers. The primary
+H.264 path therefore meets the 40 ms worker paint-to-send and 30/150 ms browser
+metrics on this named 8 s scene profile; the JPEG fallback still misses 40 ms
+on static-text/scrolling because its one-in-flight render credit and 20 FPS
+ceiling stack with browser decode and capture settling. GFX-04/SYS-04 remain
+open: the JPEG fallback, wider Windows/XRDP profiles, 30-minute interactive
+soak and complete PERFORMANCE.md matrix are not yet accepted.
+[Iteration 542 details and evidence](docs/ITERATION_542.md). Independent stages
+are not summed into an end-to-end number.

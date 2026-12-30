@@ -83,6 +83,61 @@ void StaticGate::fail() noexcept {
   // storing admission, so a concurrent failure always wins.
   ports_announced_.store(false);
 }
+void StaticGate::record_inbound(const BYTE *data, UINT32 size, UINT32 flags) noexcept {
+  if (flags & CHANNEL_FLAG_FIRST) {
+    inbound_header_bytes_ = 0;inbound_first_ = true;
+    inbound_known_ = false;inbound_component_ = inbound_packet_ = 0;
+  }
+  if (!data || !inbound_first_ || inbound_known_) return;
+  const auto copy = (std::min)(static_cast<std::size_t>(size),
+                               inbound_header_.size() - inbound_header_bytes_);
+  if (copy) std::memcpy(inbound_header_.data() + inbound_header_bytes_, data, copy);
+  inbound_header_bytes_ += static_cast<std::uint32_t>(copy);
+  if (inbound_header_bytes_ == inbound_header_.size()) {
+    inbound_component_ = static_cast<std::uint16_t>(inbound_header_[0] | inbound_header_[1] << 8U);
+    inbound_packet_ = static_cast<std::uint16_t>(inbound_header_[2] | inbound_header_[3] << 8U);
+    inbound_known_ = true;
+  }
+}
+void StaticGate::observe_inbound_packet() noexcept {
+  if (inbound_component_ != RDPDR_CTYP_CORE) return;
+  switch (inbound_packet_) {
+  case PAKID_CORE_SERVER_ANNOUNCE:
+    server_caps_seen_ = early_loggedon_seen_ = replay_loggedon_ = false;
+    break;
+  case PAKID_CORE_USER_LOGGEDON:
+    if (!server_caps_seen_) early_loggedon_seen_ = true;
+    else replay_loggedon_ = early_loggedon_seen_ = false;
+    break;
+  case PAKID_CORE_SERVER_CAPABILITY:
+    server_caps_seen_ = true;
+    break;
+  case PAKID_CORE_CLIENTID_CONFIRM:
+    if (server_caps_seen_ && early_loggedon_seen_) {
+      early_loggedon_seen_ = false;replay_loggedon_ = true;
+    }
+    break;
+  default:
+    break;
+  }
+}
+void StaticGate::replay_pending_loggedon(DWORD handle) noexcept {
+  if (!replay_loggedon_ || busy_ || retiring_ || failed_.load() || disconnected_ ||
+      handle != open_handle_ || !delegate_open_) return;
+  replay_loggedon_ = false;
+  const std::array<BYTE, 4> packet{
+      static_cast<BYTE>(RDPDR_CTYP_CORE & 0xffU),
+      static_cast<BYTE>((RDPDR_CTYP_CORE >> 8U) & 0xffU),
+      static_cast<BYTE>(PAKID_CORE_USER_LOGGEDON & 0xffU),
+      static_cast<BYTE>((PAKID_CORE_USER_LOGGEDON >> 8U) & 0xffU)};
+  busy_ = true;
+  try {
+    delegate_open_(delegate_user_, handle, CHANNEL_EVENT_DATA_RECEIVED,
+                   const_cast<BYTE *>(packet.data()), static_cast<UINT32>(packet.size()),
+                   static_cast<UINT32>(packet.size()), CHANNEL_FLAG_FIRST | CHANNEL_FLAG_LAST);
+  } catch (...) { fail(); }
+  busy_ = false;
+}
 std::optional<StaticGateStats> StaticGate::stats() const noexcept {
   if (!on_thread()) return {};
   auto result = counters_;result.budget = budget_.stats();
@@ -252,6 +307,8 @@ void StaticGate::complete(BorrowedWrite item, UINT event) noexcept {
 void StaticGate::disconnect() noexcept {
   if (!connected_ || disconnected_) return;
   disconnected_ = true;
+  replay_loggedon_ = early_loggedon_seen_ = server_caps_seen_ = false;
+  inbound_first_ = inbound_known_ = false;inbound_header_bytes_ = 0;
   ports_announced_ = ports_negotiated_ = false;
   busy_ = true;
   try { if (delegate_init_) delegate_init_(delegate_user_, this, CHANNEL_EVENT_DISCONNECTED, nullptr, 0); }
@@ -308,6 +365,8 @@ void VCAPITYPE StaticGate::init_event(LPVOID opaque, LPVOID handle, UINT event, 
         self->device_binding_pending_ || !self->context_.settings ||
         !static_devices_only(*self->context_.settings, self->device_types_)) { self->fail();return; }
     self->connected_ = true;
+    self->server_caps_seen_ = self->early_loggedon_seen_ = self->replay_loggedon_ = false;
+    self->inbound_first_ = self->inbound_known_ = false;self->inbound_header_bytes_ = 0;
     self->installing_devices_ = true;
   }
   self->busy_ = true;
@@ -352,12 +411,20 @@ void VCAPITYPE StaticGate::open_event(LPVOID opaque, DWORD handle, UINT event, L
       if ((flags & CHANNEL_FLAG_LAST) && ++self->counters_.dispatches_since_idle > maximum_pending_writes) {
         self->fail();return;
       }
+      self->record_inbound(static_cast<const BYTE *>(data), size, flags);
     } catch (...) { self->fail();return; }
   }
+  const bool received_complete =
+      event == CHANNEL_EVENT_DATA_RECEIVED && (flags & CHANNEL_FLAG_LAST) != 0 &&
+      self->inbound_known_;
   self->busy_ = true;
   try { self->delegate_open_(self->delegate_user_, handle, event, data, size, total, flags); }
   catch (...) { self->fail(); }
   self->busy_ = false;
+  if (received_complete && !self->failed_.load()) {
+    self->observe_inbound_packet();
+    self->replay_pending_loggedon(handle);
+  }
   self->trim_idle();
 }
 } // namespace bridge::files::rdpdr

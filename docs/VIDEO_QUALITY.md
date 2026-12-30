@@ -56,9 +56,16 @@ desktop revision is captured. JPEG/H.264 encoders remain lazy and session owned.
 Node forwards compressed records without changing their codec settings.
 
 Intervals round up to whole milliseconds. Default scheduling retains 34 ms AVC
-and 50 ms JPEG native intervals, with existing JPEG post-ACK polling behavior.
-Low caps also apply to forced IDR captures. Adaptive bitrate/FPS adjustment and
-automatic congestion profiles remain open.
+and 50 ms JPEG native intervals. With the Iteration 542 `mediaDirtyNotify`
+capability, Node pulls on bounded private `MEDIA_DIRTY` wakeups instead of
+polling at the cap; a 1 s unchanged poll remains only as a missed-wakeup
+fallback. Workers without the capability retain the legacy capped polling
+behavior. A changed capture can settle for at most 4 ms of paint quiet (8 ms
+maximum request age) before encoding the latest state; forced IDR, initial
+revision zero and unchanged replies skip the settle, and the advertised FPS
+interval still applies. Low caps also apply to forced IDR captures. Adaptive
+bitrate/FPS adjustment and automatic congestion profiles remain open.
+[Iteration 542](ITERATION_542.md) records the named Astra XRDP measurements.
 
 ## Verification
 

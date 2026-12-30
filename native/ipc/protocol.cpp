@@ -62,13 +62,13 @@ static std::uint32_t limit(Kind kind) {
   case Kind::display_update:
     return display_update_bytes;
   case Kind::pipeline_stats_ack:
-    return 64;
+    return 96;
   case Kind::cursor_update:
     return static_cast<std::uint32_t>(cursor::metadata_bytes + cursor::max_rgba_bytes);
   case Kind::configure:
     return static_cast<std::uint32_t>(maximum_configure_bytes);
   case Kind::secret:
-    return 4610; // Schema 18 wraps the RDP password and a pair of 255-byte proxy credentials.
+    return 8196; // Schema 21 wraps the RDP password and gateway password/token (4096 each).
   case Kind::state:
     return 8;
   case Kind::certificate:
@@ -78,6 +78,7 @@ static std::uint32_t limit(Kind kind) {
   case Kind::certificate_decision:
     return 41;
   case Kind::capture:
+  case Kind::media_dirty:
     return 8;
   case Kind::frame:
     return static_cast<std::uint32_t>(max_jpeg_bytes + frame_metadata_bytes);
@@ -172,6 +173,7 @@ void validate_header(const Header &header) {
         kind == Kind::printer_cache_drain_result || kind == Kind::printer_resource_sample ||
         kind == Kind::printer_spool_prepare || kind == Kind::printer_resource_snapshot) && !header.request_id) ||
       (kind == Kind::printer_job_ready && header.request_id) ||
+      (kind == Kind::media_dirty && header.request_id) ||
       ((kind == Kind::host_port_activity || kind == Kind::host_port_activity_v2) && header.request_id) ||
       ((kind == Kind::connect_with_port_audit || kind == Kind::connect_with_port_audit_v2) && !header.request_id) ||
       (kind == Kind::printer_cache_event && length < 12) ||

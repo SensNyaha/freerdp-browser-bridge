@@ -16,6 +16,7 @@ export * from './certificate-trust.js';
 export * from './free-rdp-log.js';
 export * from './host-printers.js';
 export * from './host-ports.js';
+export * from './host-drives.js';
 export type {
   HostInventoryRequest,
   HostInventoryReport,
@@ -72,6 +73,7 @@ import {
   lstat,
   rmdir,
 } from 'node:fs/promises';
+import { workerEnvironment } from './worker-environment.js';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
   Kind,
@@ -95,7 +97,10 @@ import {
   helloPayload,
   encodeConnectionSettings,
   validRdpProxyHost,
+  hostDriveDescriptors,
+  type HostDriveDescriptor,
   decodeConnectionState,
+  decodeMediaDirty,
   decodeCertificatePrompt,
   decodeVerifiedRdpPeer,
   type VerifiedRdpPeer,
@@ -167,11 +172,16 @@ export {
   redactSecrets,
   type SessionCreate,
 } from '@freerdp-bridge/config';
+import { SshJumpTunnel } from './ssh-jump.js';
 import {
   validateSessionConfig,
+  resolveGatewayRoute,
+  resolveRestrictedAdminCredential,
+  resolveSshJumpRoute,
   resolveVideoQuality,
   resolveRdpPerformance,
   RDP_PERFORMANCE_FIELDS,
+  type SessionConfigPolicy,
   type SessionCreate,
 } from '@freerdp-bridge/config';
 export type {
@@ -339,8 +349,10 @@ export class WorkerProcess extends EventEmitter {
   private startCompletion: Promise<void> | undefined;
   private status: Status = 'created';
   private report: WorkerBuild | undefined;
+  private connectionAttempted = false;
   private connectionRequested = false;
   private proxiedConnection = false;
+  private sshTunnel: SshJumpTunnel | undefined;
   private expectedPortActivity:
     | { serial: boolean; parallel: boolean; version: 1 | 2 }
     | undefined;
@@ -364,6 +376,7 @@ export class WorkerProcess extends EventEmitter {
   private peerIdentity: VerifiedRdpPeer | undefined;
   private rdpTerminal = false;
   private cursorState: CursorState | undefined;
+  private lastMediaDirtyRevision = 0n;
   private displayState: DisplayState | undefined;
   private resizing = false;
   private resizeRequest:
@@ -511,6 +524,7 @@ export class WorkerProcess extends EventEmitter {
   ): Promise<HostInventoryReport> {
     if (
       this.status !== 'ready' ||
+      this.connectionAttempted ||
       this.connectionRequested ||
       this.managedFilesAttempted ||
       this.printerPrepareAttempted ||
@@ -548,6 +562,7 @@ export class WorkerProcess extends EventEmitter {
   ): Promise<void> {
     if (
       this.status !== 'ready' ||
+      this.connectionAttempted ||
       this.connectionRequested ||
       this.inventoryAttempted ||
       this.printerPrepareAttempted
@@ -1425,16 +1440,10 @@ export class WorkerProcess extends EventEmitter {
         this.packetOwner.on('error', () => this.fail('IPC_TRANSPORT_FAILED'));
         this.requireStarting();
       }
-      const env = Object.fromEntries(
-        [
-          'SystemRoot',
-          'WINDIR',
-          'PATH',
-          'LD_LIBRARY_PATH',
-          ...(process.platform === 'linux' ? ['HOME'] : []),
-        ].flatMap((key) =>
-          process.env[key] === undefined ? [] : [[key, process.env[key]!]],
-        ),
+      const env = workerEnvironment(
+        process.platform,
+        this.options.workerPath,
+        process.env,
       );
       // Pinned Linux FreeRDP needs the existing HOME during settings creation.
       // Connection then selects private paths through the public settings API.
@@ -1541,6 +1550,22 @@ export class WorkerProcess extends EventEmitter {
 
   private receive(packet: Packet): void {
     if (this.#printerCacheIo.receive(packet)) return;
+    if (packet.kind === Kind.MediaDirty) {
+      if (
+        packet.requestId !== 0n ||
+        !this.report?.capabilities.mediaDirtyNotify ||
+        !this.connectionRequested ||
+        !['ready', 'closing'].includes(this.status)
+      )
+        throw new WorkerError('IPC_UNEXPECTED_EVENT');
+      const revision = decodeMediaDirty(packet.payload);
+      if (this.status === 'closing' || this.rdpTerminal) return;
+      if (!this.rdpConnected || revision <= this.lastMediaDirtyRevision)
+        throw new WorkerError('IPC_UNEXPECTED_EVENT');
+      this.lastMediaDirtyRevision = revision;
+      this.emit('media-dirty', revision);
+      return;
+    }
     if (
       packet.kind === Kind.HostPortActivity ||
       packet.kind === Kind.HostPortActivityV2
@@ -1612,7 +1637,7 @@ export class WorkerProcess extends EventEmitter {
         if (this.status === 'ready') {
           if (!this.proxiedConnection) this.#peerScopeOwner.accept(peer);
           this.peerIdentity = peer;
-          this.emit('verified-peer', Object.freeze({ ...peer }));
+          this.emit('verified-peer', peer);
         }
       } finally {
         packet.payload.fill(0);
@@ -2575,11 +2600,14 @@ export class WorkerProcess extends EventEmitter {
       parallel?:
         | import('@freerdp-bridge/protocol').HostParallelDescriptor[]
         | undefined;
+      drives?: HostDriveDescriptor[] | undefined;
       audit?: true;
     },
+    policy?: SessionConfigPolicy,
   ): Promise<void> {
     if (
       this.status !== 'ready' ||
+      this.connectionAttempted ||
       this.connectionRequested ||
       this.inventoryAttempted
     )
@@ -2592,13 +2620,51 @@ export class WorkerProcess extends EventEmitter {
         (ports?.parallel?.length && !this.report.capabilities.hostParallel))
     )
       throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
-    const config = validateSessionConfig(value);
+    let hostDrives: readonly HostDriveDescriptor[] | undefined;
+    if (ports?.drives !== undefined) {
+      if (!ports.drives.length)
+        throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+      try {
+        hostDrives = hostDriveDescriptors(ports.drives);
+      } catch {
+        throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+      }
+      if (!this.report.capabilities.hostDrives)
+        throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+    }
+    const config = validateSessionConfig(value, policy);
+    const requestedHostDrives = (config.redirection?.drives ?? []).filter(
+      (drive) => drive.source.kind === 'host-drive',
+    );
+    if (
+      requestedHostDrives.length !== (hostDrives?.length ?? 0) ||
+      requestedHostDrives.some(
+        (drive) =>
+          !hostDrives?.some(
+            (selected) =>
+              selected.name.toLowerCase() === drive.name.toLowerCase(),
+          ),
+      )
+    )
+      throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+    const gatewayRoute = resolveGatewayRoute(config);
+    const restrictedAdmin = resolveRestrictedAdminCredential(config);
+    const sshRoute = resolveSshJumpRoute(config, policy);
     if (config.target.serverName !== undefined) {
       if (!this.report.capabilities.rdpServerName)
         throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
       if (!validRdpProxyHost(config.target.serverName))
         throw new WorkerError('INVALID_SESSION_CONFIG');
     }
+    if (
+      sshRoute &&
+      (!this.report.capabilities.rdpServerName ||
+        !this.report.capabilities.rdpProxy ||
+        !this.report.capabilities.rdpProxyAuth)
+    )
+      throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+    if (sshRoute && (this.printerPrepareAttempted || this.spoolPrepared))
+      throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
     if (
       (config.security?.tlsSecurityLevel ?? undefined) !== undefined &&
       !this.report.capabilities.rdpTlsSecurityLevel
@@ -2623,7 +2689,7 @@ export class WorkerProcess extends EventEmitter {
       (config.proxy.host.includes(':') || config.target.host.includes(':'))
     )
       throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
-    const proxyAuth =
+    let proxyAuth: NonNullable<SessionCreate['proxy']> | undefined =
       config.proxy &&
       (config.proxy.username !== undefined ||
         config.proxy.password !== undefined)
@@ -2631,8 +2697,70 @@ export class WorkerProcess extends EventEmitter {
         : undefined;
     if (proxyAuth && !this.report.capabilities.rdpProxyAuth)
       throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+    if (
+      gatewayRoute &&
+      (!this.report.capabilities.rdpGateway || this.printerPrepareAttempted)
+    )
+      throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+    if (restrictedAdmin && !this.report.capabilities.rdpRestrictedAdmin)
+      throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+    // Reserve the single connection attempt immediately before the first await
+    // (tunnel startup, CONFIGURE or SECRET replies). A second call must never
+    // emit another CONFIGURE; the native worker treats it as a fatal protocol
+    // violation. Synchronous validation failures before this point do not
+    // consume the attempt.
+    let attemptReserved = false;
+    const reserveAttempt = () => {
+      if (attemptReserved) return;
+      this.connectionAttempted = true;
+      attemptReserved = true;
+    };
+    let connectSucceeded = false;
     try {
-      let drives;
+      if (sshRoute) {
+        const originalPort = config.target.port ?? 3389;
+        const originalHost = config.target.host;
+        const sshProxyAuth = {
+          username: 'bridge-ssh',
+          password: randomBytes(32).toString('hex'),
+        };
+        const tunnel = new SshJumpTunnel({
+          route: sshRoute,
+          targetHost: originalHost,
+          targetPort: originalPort,
+          proxyAuth: sshProxyAuth,
+          ...(config.timeouts?.connectMs === undefined
+            ? {}
+            : { connectMs: config.timeouts.connectMs }),
+          onFailure: () => {
+            if (this.sshTunnel === tunnel) this.fail('RDP_CONNECT_FAILED');
+          },
+        });
+        reserveAttempt();
+        let localPort: number;
+        try {
+          localPort = await tunnel.start();
+        } catch {
+          await tunnel.close().catch(() => {});
+          throw new WorkerError('RDP_CONNECT_FAILED');
+        }
+        this.sshTunnel = tunnel;
+        delete config.ssh;
+        // The worker's own HTTP CONNECT implementation transports RDP
+        // through a private per-session authenticated loopback endpoint.
+        // The target identity is preserved so FreeRDP performs its normal
+        // certificate and server-name validation against the original name.
+        const internalProxy: NonNullable<SessionCreate['proxy']> = {
+          type: 'http',
+          host: '127.0.0.1',
+          port: localPort,
+          username: sshProxyAuth.username,
+          password: sshProxyAuth.password,
+        };
+        config.proxy = internalProxy;
+        proxyAuth = internalProxy;
+      }
+      let drives: ReturnType<typeof selectManagedDrives> = undefined;
       try {
         drives = selectManagedDrives(config);
       } catch {
@@ -2644,6 +2772,17 @@ export class WorkerProcess extends EventEmitter {
           !this.managedFilesInitialized)
       )
         throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+      if ((drives?.length ?? 0) + (hostDrives?.length ?? 0) > 32)
+        throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+      if (drives && hostDrives) {
+        const folded = new Set<string>();
+        for (const drive of [...drives, ...hostDrives]) {
+          const key = drive.name.slice(0, 7).toUpperCase();
+          if (folded.has(key))
+            throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+          folded.add(key);
+        }
+      }
       const clipboard = clipboardSelection(
         config,
         this.report.capabilities.clipboardText,
@@ -2665,6 +2804,7 @@ export class WorkerProcess extends EventEmitter {
         this.report.capabilities.audioBuffer200,
         clipboard,
         drives,
+        hostDrives,
         ports?.serial,
         ports?.parallel,
         this.report.capabilities.rdpTlsSecurityLevel === true,
@@ -2674,28 +2814,82 @@ export class WorkerProcess extends EventEmitter {
       const password = Buffer.from(config.auth.password ?? '', 'utf8');
       const proxyUsername = Buffer.from(proxyAuth?.username ?? '', 'utf8');
       const proxyPassword = Buffer.from(proxyAuth?.password ?? '', 'utf8');
+      const gatewayPassword = Buffer.from(
+        gatewayRoute?.mode === 'separate'
+          ? (config.gateway?.password ?? '')
+          : '',
+        'utf8',
+      );
+      const gatewayAccessToken = Buffer.from(
+        gatewayRoute?.mode === 'access-token'
+          ? (config.gateway?.accessToken ?? '')
+          : '',
+        'utf8',
+      );
+      const passwordHash = Buffer.from(
+        restrictedAdmin === 'nt-hash' ? (config.auth.passwordHash ?? '') : '',
+        'utf8',
+      );
       let secret = password;
       try {
-        if (
-          password.length > 4096 ||
-          password.includes(0) ||
-          new TextDecoder('utf-8', { fatal: true }).decode(password) !==
-            (config.auth.password ?? '')
-        )
-          throw new WorkerError('INVALID_SESSION_CONFIG');
-        if (proxyAuth) {
-          const utf8 = new TextDecoder('utf-8', { fatal: true });
+        const utf8 = new TextDecoder('utf-8', { fatal: true });
+        const secretText = (
+          bytes: Buffer,
+          value: string,
+          maximum: number,
+          nonempty: boolean,
+        ) => {
           if (
-            !proxyUsername.length ||
-            proxyUsername.length > 255 ||
-            proxyUsername.includes(0) ||
-            !proxyPassword.length ||
-            proxyPassword.length > 255 ||
-            proxyPassword.includes(0) ||
-            utf8.decode(proxyUsername) !== proxyAuth.username ||
-            utf8.decode(proxyPassword) !== proxyAuth.password ||
-            (proxyAuth.type === 'http' && proxyUsername.includes(58))
+            (nonempty && !bytes.length) ||
+            bytes.length > maximum ||
+            bytes.includes(0) ||
+            utf8.decode(bytes) !== value
           )
+            throw new WorkerError('INVALID_SESSION_CONFIG');
+        };
+        secretText(
+          password,
+          config.auth.password ?? '',
+          4096,
+          Boolean(gatewayRoute) || restrictedAdmin === 'password',
+        );
+        if (gatewayRoute?.mode === 'same') {
+          secret = Buffer.from(password);
+        } else if (gatewayRoute?.mode === 'separate') {
+          secretText(
+            gatewayPassword,
+            config.gateway?.password ?? '',
+            4096,
+            true,
+          );
+          secret = Buffer.alloc(4 + password.length + gatewayPassword.length);
+          secret.writeUInt16BE(password.length, 0);
+          secret.writeUInt16BE(gatewayPassword.length, 2);
+          password.copy(secret, 4);
+          gatewayPassword.copy(secret, 4 + password.length);
+        } else if (gatewayRoute?.mode === 'access-token') {
+          secretText(
+            gatewayAccessToken,
+            config.gateway?.accessToken ?? '',
+            4096,
+            true,
+          );
+          secret = Buffer.alloc(
+            4 + password.length + gatewayAccessToken.length,
+          );
+          secret.writeUInt16BE(password.length, 0);
+          secret.writeUInt16BE(gatewayAccessToken.length, 2);
+          password.copy(secret, 4);
+          gatewayAccessToken.copy(secret, 4 + password.length);
+        } else if (restrictedAdmin === 'nt-hash') {
+          if (!/^[0-9a-fA-F]{32}$/.test(config.auth.passwordHash ?? ''))
+            throw new WorkerError('INVALID_SESSION_CONFIG');
+          secretText(passwordHash, config.auth.passwordHash ?? '', 32, true);
+          secret = Buffer.from(passwordHash);
+        } else if (proxyAuth) {
+          secretText(proxyUsername, proxyAuth.username ?? '', 255, true);
+          secretText(proxyPassword, proxyAuth.password ?? '', 255, true);
+          if (proxyAuth.type === 'http' && proxyUsername.includes(58))
             throw new WorkerError('INVALID_SESSION_CONFIG');
           secret = Buffer.alloc(
             4 + password.length + proxyUsername.length + proxyPassword.length,
@@ -2710,15 +2904,20 @@ export class WorkerProcess extends EventEmitter {
             4 + password.length + proxyUsername.length,
           );
         }
+        reserveAttempt();
         await this.request(Kind.Configure, Kind.ConfigureAck, payload);
         await this.request(Kind.Secret, Kind.SecretAck, secret);
       } finally {
         password.fill(0);
         proxyUsername.fill(0);
         proxyPassword.fill(0);
+        gatewayPassword.fill(0);
+        gatewayAccessToken.fill(0);
+        passwordHash.fill(0);
         secret.fill(0);
       }
-      this.proxiedConnection = Boolean(config.proxy);
+      this.proxiedConnection =
+        Boolean(config.proxy) || Boolean(gatewayRoute) || Boolean(sshRoute);
       if (this.report.capabilities.verifiedPeer && !this.proxiedConnection)
         this.#peerScopeOwner.configure(config);
       this.connectionRequested = true;
@@ -2766,11 +2965,27 @@ export class WorkerProcess extends EventEmitter {
             : Kind.Connect,
         Kind.ConnectAck,
       );
+      connectSucceeded = true;
     } finally {
       delete config.auth.password;
+      delete config.auth.passwordHash;
       if (proxyAuth) {
         delete proxyAuth.username;
         delete proxyAuth.password;
+      }
+      if (config.gateway) {
+        delete config.gateway.password;
+        delete config.gateway.accessToken;
+      }
+      if (sshRoute && config.proxy) {
+        delete config.proxy.username;
+        delete config.proxy.password;
+        delete config.proxy;
+      }
+      if (!connectSucceeded) {
+        const tunnel = this.sshTunnel;
+        this.sshTunnel = undefined;
+        await tunnel?.close().catch(() => {});
       }
     }
   }
@@ -2882,6 +3097,9 @@ export class WorkerProcess extends EventEmitter {
   private async cleanup(): Promise<void> {
     this.stopResidentWatchdog();
     this.stopCpuWatchdog();
+    const sshTunnel = this.sshTunnel;
+    this.sshTunnel = undefined;
+    await sshTunnel?.close().catch(() => {});
     if (this.packetOwner) {
       this.packetOwner.destroy();
       try {
@@ -3005,6 +3223,7 @@ function connectionPayload(
   drives:
     | import('@freerdp-bridge/protocol').ManagedDriveDescriptor[]
     | undefined,
+  hostDrives: readonly HostDriveDescriptor[] | undefined,
   serial: import('@freerdp-bridge/protocol').HostSerialDescriptor[] | undefined,
   parallel:
     | import('@freerdp-bridge/protocol').HostParallelDescriptor[]
@@ -3028,9 +3247,12 @@ function connectionPayload(
     'media',
     'clipboard',
     'redirection',
+    'gateway',
     'proxy',
     'diagnostics',
   ]);
+  const gatewayRoute = resolveGatewayRoute(config);
+  const restrictedAdmin = resolveRestrictedAdminCredential(config);
   let diagnostics: ConnectionSettings['diagnostics'];
   if (config.diagnostics !== undefined) {
     allowed(config.diagnostics, ['freeRdpLogLevel', 'freeRdpLogFilters']);
@@ -3071,7 +3293,13 @@ function connectionPayload(
         forceIpVersion: config.target.forceIpVersion ?? 0,
       }
     : undefined;
-  allowed(config.auth, ['username', 'domain', 'password', 'mode']);
+  allowed(config.auth, [
+    'username',
+    'domain',
+    'password',
+    'passwordHash',
+    'mode',
+  ]);
   allowed(config.security, [
     'protocol',
     'certificatePolicy',
@@ -3145,7 +3373,11 @@ function connectionPayload(
   )
     throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
   if (
-    (config.auth.mode && !['auto', 'password'].includes(config.auth.mode)) ||
+    (config.auth.mode &&
+      !['auto', 'password', 'restricted-admin'].includes(config.auth.mode)) ||
+    (restrictedAdmin !== undefined &&
+      config.security?.protocol !== undefined &&
+      !['auto', 'nla'].includes(config.security.protocol)) ||
     (config.security?.protocol &&
       !['auto', 'nla', 'tls'].includes(config.security.protocol)) ||
     config.security?.certificatePolicy === 'tofu'
@@ -3153,6 +3385,7 @@ function connectionPayload(
     throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
   return encodeConnectionSettings({
     host: config.target.host,
+    ...(restrictedAdmin ? { restrictedAdmin } : {}),
     ...(config.target.serverName !== undefined
       ? { serverName: config.target.serverName }
       : {}),
@@ -3168,6 +3401,22 @@ function connectionPayload(
             ...(config.proxy.username !== undefined ||
             config.proxy.password !== undefined
               ? { auth: true as const }
+              : {}),
+          },
+        }
+      : {}),
+    ...(gatewayRoute
+      ? {
+          gateway: {
+            host: gatewayRoute.host,
+            port: gatewayRoute.port,
+            transport: gatewayRoute.transport,
+            mode: gatewayRoute.mode,
+            ...(gatewayRoute.username !== undefined
+              ? { username: gatewayRoute.username }
+              : {}),
+            ...(gatewayRoute.domain !== undefined
+              ? { domain: gatewayRoute.domain }
               : {}),
           },
         }
@@ -3202,6 +3451,7 @@ function connectionPayload(
     ...(performance ? { performance } : {}),
     ...(ip ? { ip } : {}),
     ...(drives ? { drives } : {}),
+    ...(hostDrives?.length ? { hostDrives } : {}),
     ...(serial?.length ? { serial } : {}),
     ...(parallel?.length ? { parallel } : {}),
     ...(diagnostics ? { diagnostics } : {}),

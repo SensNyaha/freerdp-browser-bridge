@@ -52,3 +52,15 @@ AudinReceive may resize an upstream stream or encode through DSP. A future
 public backend alone cannot establish bounds on earlier channel allocations or
 compressed server formats. Negotiation/ingress and DSP allocation audits are
 required before claiming a guarded microphone capability.
+
+## Current update - iteration 546 (48/44.1 kHz projection)
+
+PcmCaptureSource configures PCM16 mono/stereo at 48 or 44.1 kHz. For 44.1 kHz,
+each fixed 960-frame 48 kHz browser packet is converted to 882 output frames
+by exact 147/160 streaming linear interpolation in fixed 3,840-byte scratch;
+960 input frames correspond exactly to 882 output frames so packet phase does
+not accumulate. Prebuffer is 40 ms scaled to the selected output rate and the
+existing fixed 5,760-frame queue and overflow skip policy are unchanged. New
+portable cases cover 48/44.1 kHz format bounds, exact resampled ramps, mono
+projection and queue behavior. Live named Windows Server 2022 recording is in
+[Iteration 546](ITERATION_546.md).

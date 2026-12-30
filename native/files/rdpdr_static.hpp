@@ -1,5 +1,6 @@
 #pragma once
 #include "rdpdr_budget.hpp"
+#include <array>
 #include <atomic>
 #include <freerdp/freerdp.h>
 #include <freerdp/svc.h>
@@ -64,6 +65,15 @@ private:
   bool retiring_ = false, retired_ = false, finalizing_ = false;
   bool busy_ = false, writing_ = false, closing_ = false, completing_ = false;
   bool init_observed_ = false;
+  // Some older XRDP servers send Server User Logged On before Server
+  // Capability Request. The pinned client discards that early PDU, so replay
+  // it after the server/client capability exchange announces devices.
+  std::array<BYTE, 4> inbound_header_{};
+  std::uint32_t inbound_header_bytes_ = 0;
+  std::uint16_t inbound_component_ = 0, inbound_packet_ = 0;
+  bool inbound_first_ = false, inbound_known_ = false;
+  bool server_caps_seen_ = false, early_loggedon_seen_ = false;
+  bool replay_loggedon_ = false;
   UINT close_status_ = CHANNEL_RC_OK;
   bool on_thread() const noexcept;
   void fail() noexcept;
@@ -71,6 +81,9 @@ private:
   void finish() noexcept;
   void complete(BorrowedWrite, UINT) noexcept;
   void trim_idle() noexcept;
+  void record_inbound(const BYTE *, UINT32, UINT32) noexcept;
+  void observe_inbound_packet() noexcept;
+  void replay_pending_loggedon(DWORD) noexcept;
   static UINT VCAPITYPE init(LPVOID, LPVOID, LPVOID, PCHANNEL_DEF, INT, ULONG, PCHANNEL_INIT_EVENT_EX_FN) noexcept;
   static UINT VCAPITYPE open(LPVOID, LPDWORD, PCHAR, PCHANNEL_OPEN_EVENT_EX_FN) noexcept;
   static UINT VCAPITYPE close(LPVOID, DWORD) noexcept;

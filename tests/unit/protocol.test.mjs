@@ -10,6 +10,7 @@ import {
   decodeBuild,
   encodeConnectionSettings,
   decodeConnectionState,
+  decodeMediaDirty,
   decodeCertificatePrompt,
   encodeCertificateDecision,
   decodeCapturedFrame,
@@ -228,10 +229,34 @@ test('TLS CONFIGURE schema 19 carries security level and server name with option
       ),
     ProtocolError,
   );
+  const gateway = decodeBuild(
+    Buffer.concat([report, Buffer.from('0001000010000000', 'hex')]),
+  ).capabilities;
+  assert.equal(gateway.rdpGateway, true);
+  assert.equal(gateway.rdpProxy, undefined);
   assert.throws(
     () =>
       decodeBuild(
-        Buffer.concat([report, Buffer.from('0001000010000000', 'hex')]),
+        Buffer.concat([withoutCore, Buffer.from('0001000010000000', 'hex')]),
+      ),
+    ProtocolError,
+  );
+  assert.throws(
+    () =>
+      decodeBuild(
+        Buffer.concat([report, Buffer.from('0001000080000000', 'hex')]),
+      ),
+    ProtocolError,
+  );
+  const restricted = decodeBuild(
+    Buffer.concat([report, Buffer.from('0001000020000000', 'hex')]),
+  ).capabilities;
+  assert.equal(restricted.rdpRestrictedAdmin, true);
+  assert.equal(restricted.rdpGateway, undefined);
+  assert.throws(
+    () =>
+      decodeBuild(
+        Buffer.concat([withoutCore, Buffer.from('0001000020000000', 'hex')]),
       ),
     ProtocolError,
   );
@@ -360,6 +385,254 @@ test('FreeRDP diagnostic CONFIGURE schema 20 inherits schema 19 and bounds logs'
       ...legacy,
       diagnostics: { freeRdpLogFilters: ['a'.repeat(250) + ':TRACE'] },
     }),
+  );
+});
+
+test('RDP Gateway CONFIGURE schema 21 carries route and credential mode without secrets', () => {
+  const settings = {
+    host: 'localhost',
+    username: 'u',
+    domain: '',
+    port: 3389,
+    width: 1024,
+    height: 768,
+    colorDepth: 32,
+    security: 2,
+    certificatePolicy: 0,
+    minimumTls: 2,
+    connectMs: 5000,
+    tcpAckMs: 1000,
+  };
+  const base19 = encodeConnectionSettings({
+    ...settings,
+    tlsSecurityLevel: 2,
+  });
+  assert.equal(base19.readUInt16BE(0), 19);
+  const text = (value) => {
+    const bytes = Buffer.from(value, 'utf8');
+    const length = Buffer.alloc(2);
+    length.writeUInt16BE(bytes.length);
+    return Buffer.concat([length, bytes]);
+  };
+  const cases = [
+    {
+      gateway: {
+        host: 'gateway.example.test',
+        port: 443,
+        transport: 'auto',
+        mode: 'same',
+      },
+      mode: 0,
+      transport: 0,
+      username: '',
+      domain: '',
+    },
+    {
+      gateway: {
+        host: 'gateway.example.test',
+        port: 8443,
+        transport: 'http',
+        mode: 'separate',
+        username: 'gateway-user',
+        domain: 'EXAMPLE',
+      },
+      mode: 1,
+      transport: 1,
+      username: 'gateway-user',
+      domain: 'EXAMPLE',
+    },
+    {
+      gateway: {
+        host: '::1',
+        port: 443,
+        transport: 'rpc',
+        mode: 'access-token',
+      },
+      mode: 2,
+      transport: 2,
+      username: '',
+      domain: '',
+    },
+  ];
+  for (const item of cases) {
+    const encoded = encodeConnectionSettings({
+      ...settings,
+      tlsSecurityLevel: 2,
+      gateway: item.gateway,
+    });
+    assert.equal(encoded.readUInt16BE(0), 21);
+    const prefix = Buffer.concat([Buffer.from([0, 21]), base19.subarray(2)]);
+    const tail = Buffer.concat([
+      Buffer.from([6, 0, 0]),
+      Buffer.from([item.mode, item.transport]),
+      Buffer.from([item.gateway.port >> 8, item.gateway.port & 255]),
+      text(item.gateway.host),
+      text(item.username),
+      text(item.domain),
+    ]);
+    assert.deepEqual(encoded, Buffer.concat([prefix, tail]));
+  }
+  const diagnostics = {
+    freeRdpLogLevel: 'DEBUG',
+    freeRdpLogFilters: ['com.freerdp.core:TRACE'],
+  };
+  const withDiagnostics = encodeConnectionSettings({
+    ...settings,
+    tlsSecurityLevel: 4,
+    serverName: 'rdp.example.test',
+    gateway: cases[1].gateway,
+    diagnostics,
+  });
+  assert.equal(withDiagnostics.readUInt16BE(0), 21);
+  const baseTls = encodeConnectionSettings({
+    ...settings,
+    tlsSecurityLevel: 4,
+    serverName: 'rdp.example.test',
+  });
+  const expectedPrefix = Buffer.concat([
+    Buffer.from([0, 21]),
+    baseTls.subarray(2),
+  ]);
+  assert.deepEqual(
+    withDiagnostics.subarray(0, expectedPrefix.length),
+    expectedPrefix,
+  );
+  assert.ok(
+    withDiagnostics.includes(Buffer.from('com.freerdp.core:TRACE', 'ascii')),
+  );
+  const valid = cases[1].gateway;
+  for (const gateway of [
+    null,
+    1,
+    'gateway',
+    [],
+    {},
+    { ...valid, host: 'bad..host' },
+    { ...valid, host: '[::1]' },
+    { ...valid, host: 'gateway.example.test', port: 0 },
+    { ...valid, host: 'gateway.example.test', port: 65536 },
+    { ...valid, host: 'gateway.example.test', port: 1.5 },
+    { ...valid, host: 'gateway.example.test', transport: 'arm' },
+    { ...valid, host: 'gateway.example.test', mode: 'other' },
+    { ...cases[0].gateway, username: 'gateway-user' },
+    { ...cases[0].gateway, domain: 'EXAMPLE' },
+    { ...cases[2].gateway, username: 'gateway-user' },
+    { ...valid, username: undefined },
+    { ...valid, username: '' },
+    { ...valid, username: 'u'.repeat(257) },
+    { ...valid, username: 'bad\0user' },
+    { ...valid, domain: 'd'.repeat(257) },
+    { ...valid, domain: 'bad\0domain' },
+    { ...valid, extra: true },
+    { ...valid, password: 'gateway-secret-sentinel' },
+    { ...valid, accessToken: 'gateway-token-sentinel' },
+    { ...valid, mode: 'same', username: 'gateway-user' },
+  ])
+    assert.throws(
+      () => encodeConnectionSettings({ ...settings, gateway }),
+      ProtocolError,
+    );
+  assert.throws(
+    () =>
+      encodeConnectionSettings({
+        ...settings,
+        username: '',
+        gateway: cases[1].gateway,
+      }),
+    ProtocolError,
+  );
+  assert.throws(
+    () =>
+      encodeConnectionSettings({
+        ...settings,
+        gateway: cases[0].gateway,
+        proxy: { type: 'http', host: 'proxy.example.test', port: 8080 },
+      }),
+    ProtocolError,
+  );
+});
+
+test('Restricted-admin CONFIGURE schema 22 carries credential mode without secrets', () => {
+  const settings = {
+    host: '127.0.0.1',
+    username: 'restricted-user',
+    domain: 'EXAMPLE',
+    port: 3389,
+    width: 1024,
+    height: 768,
+    colorDepth: 32,
+    security: 0,
+    certificatePolicy: 1,
+    minimumTls: 2,
+    connectMs: 5000,
+    tcpAckMs: 1000,
+  };
+  const base20 = encodeConnectionSettings({
+    ...settings,
+    diagnostics: { freeRdpLogLevel: 'OFF' },
+  });
+  assert.equal(base20.readUInt16BE(0), 20);
+  for (const [mode, byte] of [
+    ['password', 1],
+    ['nt-hash', 2],
+  ]) {
+    const encoded = encodeConnectionSettings({
+      ...settings,
+      restrictedAdmin: mode,
+    });
+    assert.equal(encoded.readUInt16BE(0), 22);
+    assert.deepEqual(
+      encoded,
+      Buffer.concat([
+        Buffer.from([0, 22]),
+        base20.subarray(2),
+        Buffer.from([byte]),
+      ]),
+    );
+  }
+  const diagnostics = {
+    freeRdpLogLevel: 'DEBUG',
+    freeRdpLogFilters: ['com.freerdp.core:TRACE'],
+  };
+  const withDiagnostics = encodeConnectionSettings({
+    ...settings,
+    security: 1,
+    restrictedAdmin: 'nt-hash',
+    tlsSecurityLevel: 4,
+    serverName: 'rdp.example.test',
+    diagnostics,
+  });
+  assert.equal(withDiagnostics.readUInt16BE(0), 22);
+  assert.ok(withDiagnostics.includes(Buffer.from('com.freerdp.core:TRACE')));
+  assert.equal(withDiagnostics.at(-1), 2);
+  const valid = { ...settings, restrictedAdmin: 'password' };
+  for (const patch of [
+    { restrictedAdmin: null },
+    { restrictedAdmin: 'other' },
+    { restrictedAdmin: 1 },
+    { restrictedAdmin: 'password', username: '' },
+    { restrictedAdmin: 'password', security: 2 },
+    {
+      restrictedAdmin: 'password',
+      proxy: { type: 'http', host: 'proxy.example.test', port: 8080 },
+    },
+    {
+      restrictedAdmin: 'nt-hash',
+      gateway: {
+        host: 'gateway.example.test',
+        port: 443,
+        transport: 'auto',
+        mode: 'same',
+      },
+    },
+  ])
+    assert.throws(
+      () => encodeConnectionSettings({ ...valid, ...patch }),
+      ProtocolError,
+    );
+  assert.equal(
+    encodeConnectionSettings({ ...valid, security: 1 }).readUInt16BE(0),
+    22,
   );
 });
 
@@ -635,6 +908,40 @@ test('build IPC: video quality capability preserves old peers and requires the n
     257, 513, 1025, 1029, 2049, 4097, 8193, 16385, 16389, 32769,
   ])
     assert.throws(() => decodeBuild(build(flags)), ProtocolError);
+  const extended = (flags, bits) =>
+    Buffer.concat([build(flags), Buffer.from([0, 1, 0, 0, ...bits])]);
+  const dirty = (flags, bits) =>
+    decodeBuild(extended(flags, bits)).capabilities.mediaDirtyNotify;
+  assert.equal(dirty(5, [0x40, 0, 0, 0]), true);
+  assert.throws(() => decodeBuild(extended(1, [0x40, 0, 0, 0])), ProtocolError);
+  assert.throws(() => decodeBuild(extended(5, [0x80, 0, 0, 0])), ProtocolError);
+});
+test('media dirty notifications use fixed revision payloads and zero correlation', () => {
+  const payload = Buffer.alloc(8);
+  payload.writeBigUInt64BE(7n);
+  assert.equal(decodeMediaDirty(payload), 7n);
+  assert.throws(() => decodeMediaDirty(Buffer.alloc(8)), ProtocolError);
+  assert.throws(() => decodeMediaDirty(payload.subarray(0, 7)), ProtocolError);
+  assert.throws(() => decodeMediaDirty(Buffer.alloc(9)), ProtocolError);
+  const packet = encodePacket({
+    kind: Kind.MediaDirty,
+    requestId: 0n,
+    payload,
+  });
+  assert.equal(packet.readUInt16BE(6), 70);
+  assert.throws(
+    () => encodePacket({ kind: Kind.MediaDirty, requestId: 1n, payload }),
+    ProtocolError,
+  );
+  assert.throws(
+    () =>
+      encodePacket({
+        kind: Kind.MediaDirty,
+        requestId: 0n,
+        payload: payload.subarray(0, 7),
+      }),
+    ProtocolError,
+  );
 });
 
 test('connection IPC: independent golden settings, byte limits and no legacy security fallback', () => {
@@ -795,9 +1102,16 @@ test('connection IPC: independent golden settings, byte limits and no legacy sec
       () => encodeConnectionSettings({ ...settings, ...patch }),
       ProtocolError,
     );
+  assert.doesNotThrow(() =>
+    encodePacket({
+      kind: Kind.Secret,
+      requestId: 1n,
+      payload: Buffer.alloc(8196),
+    }),
+  );
   for (const [kind, length] of [
     [Kind.Configure, 16385],
-    [Kind.Secret, 4611],
+    [Kind.Secret, 8197],
     [Kind.State, 7],
     [Kind.Certificate, 41],
     [Kind.CertificateDecision, 40],

@@ -51,3 +51,13 @@ Linked AUDIN/fake-DVC fixtures cover exact fresh PCM after a stall, changed mono
 format/fresh epoch, failed writes, backward clocks and foreign/reentrant calls.
 They use synthetic samples/silence. Worker/IPC/browser permission/capture,
 resampling/Opus input and actual microphone/LAN acceptance remain open.
+
+## Current update - iteration 546 (44.1 kHz rational deadlines)
+
+CaptureCadence supports exact rational deadlines at 48 and 44.1 kHz in addition
+to the original 48 kHz profile. A unit is 1/(multiplier*1,000,000) seconds with
+multiplier = rate / gcd(rate, 1,000,000): 48 kHz uses ticks=frames*125 and
+multiplier 6; 44.1 kHz uses ticks=frames*10000 and multiplier 441. New portable
+coverage verifies 3000 consecutive deadlines without drift at 441, 882, 2205
+and 4410 frames and refuses invalid rates. Live named-profile evidence is in
+[Iteration 546](ITERATION_546.md).

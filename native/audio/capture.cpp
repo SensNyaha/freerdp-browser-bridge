@@ -16,11 +16,38 @@ std::int16_t sample(const std::uint8_t *bytes) noexcept {
                                                 (static_cast<std::uint16_t>(bytes[1]) << 8));
   return ::bridge::compat::bit_cast<std::int16_t>(value);
 }
+void write_sample(std::uint8_t *bytes, std::int16_t value) noexcept {
+  const auto bits = static_cast<std::uint16_t>(value);
+  bytes[0] = static_cast<std::uint8_t>(bits);
+  bytes[1] = static_cast<std::uint8_t>(bits >> 8);
+}
+// 48 kHz input packets are exactly 960 stereo frames; 44.1 kHz output is
+// 882 frames per packet (ratio 147/160). Positions land within the packet:
+// the last output sample (881) interpolates frames 958..959, so no lookahead
+// across packet boundaries is needed and phase returns to zero every packet.
+void resample_48k_to_44100(::bridge::compat::span<const std::uint8_t> input,
+                           ::bridge::compat::span<std::uint8_t> output) noexcept {
+  constexpr std::uint32_t frames = 882, step_num = 160, step_den = 147;
+  for (std::uint32_t i = 0; i < frames; ++i) {
+    const auto position = i * step_num;
+    const auto frame = position / step_den;
+    const auto fraction = position % step_den;
+    for (std::size_t channel = 0; channel < 2; ++channel) {
+      const auto first = static_cast<std::int32_t>(sample(input.data() + frame * 4 + channel * 2));
+      const auto second =
+          static_cast<std::int32_t>(sample(input.data() + (frame + 1) * 4 + channel * 2));
+      const auto value =
+          first + (second - first) * static_cast<std::int32_t>(fraction) /
+                      static_cast<std::int32_t>(step_den);
+      write_sample(output.data() + i * 4 + channel * 2, static_cast<std::int16_t>(value));
+    }
+  }
+}
 } // namespace
 PcmCaptureSource::PcmCaptureSource()
     : scratch_(std::make_unique<std::array<std::uint8_t, PcmNormalizer::max_output_bytes>>()) {}
 bool PcmCaptureSource::configure(PcmFormat format, std::size_t frames) noexcept {
-  if (stats_.active || format.rate != 48000 || format.bits != 16 ||
+  if (stats_.active || (format.rate != 48000 && format.rate != 44100) || format.bits != 16 ||
       (format.channels != 1 && format.channels != 2) || frames == 0 ||
       frames > PcmNormalizer::max_output_frames) {
     add(stats_.invalid_calls, 1);
@@ -28,8 +55,10 @@ bool PcmCaptureSource::configure(PcmFormat format, std::size_t frames) noexcept 
   }
   format_ = format;
   frames_per_packet_ = frames;
+  prebuffer_frames_ = format.rate / 25; // 40 ms at the negotiated output rate.
   queue_.reset();
   scratch_->fill(0);
+  resampled_.fill(0);
   stats_.buffering = true;
   return true;
 }
@@ -40,6 +69,7 @@ bool PcmCaptureSource::start(std::uint64_t epoch) noexcept {
   }
   queue_.reset();
   scratch_->fill(0);
+  resampled_.fill(0);
   timestamp_.reset();
   epoch_ = epoch;
   stats_.active = stats_.buffering = true;
@@ -48,6 +78,7 @@ bool PcmCaptureSource::start(std::uint64_t epoch) noexcept {
 void PcmCaptureSource::stop() noexcept {
   queue_.reset();
   scratch_->fill(0);
+  resampled_.fill(0);
   timestamp_.reset();
   stats_.active = false;
   stats_.buffering = true;
@@ -72,10 +103,17 @@ CaptureStatus PcmCaptureSource::submit(const CapturePacket &packet) noexcept {
     stats_.buffering = true;
     add(stats_.discontinuities, 1);
   }
+  const bool resample = format_->rate == 44100;
+  const auto output_frames = resample ? std::size_t{882} : packet_frames;
+  auto input = packet.stereo;
+  if (resample) {
+    resample_48k_to_44100(input, ::bridge::compat::span(resampled_).first(output_frames * 4));
+    input = ::bridge::compat::span(resampled_).first(output_frames * 4);
+  }
   const auto queued = queue_.stats().queued_frames;
-  if (queued + packet_frames > PcmQueue::capacity_frames)
-    queue_.discard(queued + packet_frames - PcmQueue::capacity_frames);
-  if (queue_.push(packet.stereo) != QueueStatus::accepted) {
+  if (queued + output_frames > PcmQueue::capacity_frames)
+    queue_.discard(queued + output_frames - PcmQueue::capacity_frames);
+  if (queue_.push(input) != QueueStatus::accepted) {
     add(stats_.invalid_calls, 1);
     return CaptureStatus::invalid;
   }
@@ -96,7 +134,7 @@ CaptureRead PcmCaptureSource::read() noexcept {
     return {CaptureStatus::inactive, {}};
   const auto stereo_bytes = frames_per_packet_ * 4;
   ::bridge::compat::span<std::uint8_t> output(scratch_->data(), stereo_bytes);
-  const auto threshold = (std::max)(prebuffer_frames, frames_per_packet_);
+  const auto threshold = (std::max)(prebuffer_frames_, frames_per_packet_);
   if (stats_.buffering && queue_.stats().queued_frames < threshold) {
     std::fill(output.begin(), output.end(), 0);
     add(stats_.buffering_silence_frames, frames_per_packet_);

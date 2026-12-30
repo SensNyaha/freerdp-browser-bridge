@@ -45,12 +45,49 @@ struct DriveVolume {
 struct DriveIo { DriveStatus status; std::size_t bytes = 0; };
 struct DrivePage { DriveStatus status; NativeFileId next = 0; std::vector<FileInfo> entries{}; };
 
+class DriveFile {
+public:
+  virtual ~DriveFile() = default;
+  virtual StoreIo read(std::uint64_t offset, ::bridge::compat::span<std::uint8_t> output,
+                       std::uint8_t preserve = 0) = 0;
+  virtual StoreIo write(std::uint64_t offset, ::bridge::compat::span<const std::uint8_t> input,
+                        std::uint8_t preserve = 0) = 0;
+  virtual StoreIo append(::bridge::compat::span<const std::uint8_t> input,
+                         std::uint8_t preserve = 0) = 0;
+  virtual StoreStatus resize(std::uint64_t bytes, std::uint8_t preserve = 0) = 0;
+  virtual StoreSize size() = 0;
+  virtual void close() = 0;
+};
+struct DriveOpenView {
+  StoreStatus status = StoreStatus::invalid;
+  std::unique_ptr<DriveFile> file;
+};
+// One policy-bound share root. Implementations own their own parsing, quota or
+// host-filesystem boundary; DriveSession owns handle/admission semantics.
+class DriveShare {
+public:
+  virtual ~DriveShare() = default;
+  virtual RootAccess access() const noexcept = 0;
+  virtual NativeFileId root() const noexcept = 0;
+  virtual DriveVolume volume() const = 0;
+  virtual EntryResult resolve(std::string_view) const = 0;
+  virtual EntryResult info(NativeFileId) const = 0;
+  virtual EntryResult find_child(NativeFileId, std::string_view) const = 0;
+  virtual EntryResult create_entry(NativeFileId, std::string_view, EntryKind) = 0;
+  virtual DriveOpenView open(NativeFileId, RootAccess) = 0;
+  virtual FilePage list(NativeFileId, NativeFileId, std::size_t) const = 0;
+  virtual StoreStatus rename(NativeFileId, NativeFileId, std::string_view, bool, std::uint8_t) = 0;
+  virtual StoreStatus set_basic(NativeFileId, const FileBasic &, std::uint8_t) = 0;
+  virtual StoreStatus remove(NativeFileId) = 0;
+  virtual std::pair<StoreStatus, std::shared_ptr<DriveShare>> scope(NativeFileId, RootAccess) const = 0;
+};
+std::shared_ptr<DriveShare> make_sandbox_drive_share(ScopedSandbox &&);
 // One bounded registry for ALL shares in a session: alias drives cannot bypass
 // sharing/delete-pending checks by opening the same native key through another
 // device. Never performs pathname IO or owns a separate quota ledger.
 class DriveSession {
   struct Handle;
-  std::vector<ScopedSandbox> shares_;
+  std::vector<std::shared_ptr<DriveShare>> shares_;
   std::map<std::uint32_t, std::unique_ptr<Handle>> handles_;
   std::map<NativeFileId, std::size_t> deleting_; // Share that authorized deletion.
   const std::size_t maximum_handles_;
@@ -60,11 +97,13 @@ class DriveSession {
   bool retired_ = false;
   Handle *handle(std::size_t share, std::uint32_t id) const;
   bool compatible(NativeFileId, DriveAccess, DriveAccess, std::uint32_t except = 0) const;
-  DriveStatus pending(const ScopedSandbox &, const FileInfo &) const;
+  DriveStatus pending(const DriveShare &, const FileInfo &) const;
   DriveStatus close_locked(std::size_t, std::uint32_t);
 
 public:
   explicit DriveSession(std::vector<ScopedSandbox>, std::size_t maximum_handles = 128,
+                        bool xrdp_legacy_delete = false);
+  explicit DriveSession(std::vector<std::shared_ptr<DriveShare>>, std::size_t maximum_handles = 128,
                         bool xrdp_legacy_delete = false);
   ~DriveSession();
   DriveSession(const DriveSession &) = delete;

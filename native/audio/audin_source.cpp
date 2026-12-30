@@ -6,8 +6,8 @@ namespace bridge::audio {
 namespace {
 bool valid_capture_format(const AUDIO_FORMAT *format) noexcept {
   if (!format || format->wFormatTag != WAVE_FORMAT_PCM || format->cbSize || format->data ||
-      format->nSamplesPerSec != 48000 || format->wBitsPerSample != 16 ||
-      (format->nChannels != 1 && format->nChannels != 2) ||
+      (format->nSamplesPerSec != 48000 && format->nSamplesPerSec != 44100) ||
+      format->wBitsPerSample != 16 || (format->nChannels != 1 && format->nChannels != 2) ||
       format->nBlockAlign != format->nChannels * 2 ||
       format->nAvgBytesPerSec != format->nSamplesPerSec * format->nBlockAlign)
     return false;

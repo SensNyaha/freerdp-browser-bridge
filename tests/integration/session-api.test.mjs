@@ -29,8 +29,9 @@ const config = () => ({
   gateway: {
     enabled: true,
     host: 'gateway.example.test',
+    useSameCredentials: false,
+    username: 'gateway-user',
     password: randomBytes(24).toString('hex'),
-    accessToken: randomBytes(24).toString('hex'),
   },
 });
 async function withServer(options, run) {
@@ -336,13 +337,38 @@ test('fake-backend HTTP: owner lifecycle, strict input validation, fresh attach 
     for (const secret of [
       input.auth.password,
       input.gateway.password,
-      input.gateway.accessToken,
       session.attach.control.token,
       session.attach.media.token,
       a,
       b,
     ])
       assert.ok(!logs.join('').includes(secret));
+  });
+});
+
+test('fake-backend HTTP: gateway access token is accepted without response, log or metric disclosure', async () => {
+  await withServer({}, async ({ request, logs }) => {
+    const input = config();
+    const token = randomBytes(24).toString('hex');
+    input.gateway = {
+      enabled: true,
+      host: 'gateway.example.test',
+      transport: 'http',
+      accessToken: token,
+    };
+    const response = await request('POST', '/v1/sessions', input);
+    assert.equal(response.statusCode, 202, response.body);
+    assert.ok(!response.body.includes(token));
+    const session = response.json();
+    const get = await request('GET', '/v1/sessions/' + session.sessionId);
+    assert.ok(!get.body.includes(token));
+    const metrics = await request('GET', '/metrics');
+    assert.ok(!metrics.body.includes(token));
+    assert.equal(
+      (await request('DELETE', '/v1/sessions/' + session.sessionId)).statusCode,
+      200,
+    );
+    assert.ok(!logs.join('').includes(token));
   });
 });
 
@@ -761,12 +787,7 @@ test('fake-backend diagnostics: HTTP rejection, backend failure and metrics cont
     });
     responses.push(failed);
     const metrics = await request('GET', '/metrics');
-    for (const value of [
-      canary,
-      a,
-      input.gateway.password,
-      input.gateway.accessToken,
-    ]) {
+    for (const value of [canary, a, input.gateway.password]) {
       assert.ok(
         !logs.join('').includes(value),
         'log contains credential canary',

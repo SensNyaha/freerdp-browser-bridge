@@ -34,6 +34,7 @@ public:
 private:
   const AudinCaptureProfile profile_;
   std::array<std::uint8_t, max_offer_bytes> offer_{};
+  std::array<std::uint16_t, max_formats> min_frames_{};
   AudinPhase phase_ = AudinPhase::version;
   std::uint32_t version_ = 0, count_ = 0, frames_ = 0;
   std::optional<AudinPdu> reject() noexcept;

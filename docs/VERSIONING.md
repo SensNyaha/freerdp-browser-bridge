@@ -1,5 +1,55 @@
 # Product versions and release branches
 
+Current public capability release: **0.8.0**, scoped connection-core,
+proxy, TLS/trust, bounded reconnect, idle-timeout, input-release and diagnostic
+logging capabilities across the SDK, four adapters and standalone distributions.
+Private immutable `v0.8.0` is `f58edde`; the public core tag is `492ac33`. All
+ten exact npm packages are latest 0.8.0 with matching SRI and registry
+provenance source/workflow metadata; all five OIDC workflows and GitHub Releases
+pass. Final hosted standalone run `51800413447` passes Windows Server 2025 and
+Ubuntu 24.04 builds, installed 0.7.0-to-0.8.0 upgrades, publication and
+post-publication Windows MSI LocalService/loopback-RDP/bounded-NTFS
+qualification. Eight fresh registry-only consumers pass on Windows and Linux
+(strict TypeScript, assets/TLS, 12 inventory and 15 synthetic managed-file
+profiles) and installed 0.7.0-to-0.8.0 upgrades using final public DEB/RPM pass
+on Astra Linux 1.7.5 and RED OS 7.3. Seven final public standalone files are
+downloaded and hash-verified against the manifest, release digests and checksum
+list. Prepublication exact-archive consumers, SBOM/secret/MSI-policy audits and
+native/compiler CTest remain separately recorded source/build evidence.
+[Public delivery, exact hashes and limits](RELEASE_0_8_0.md#public-delivery).
+Explicit CON-03/CON-05 limitations and wider V1 gates remain open.
+
+The accepted 0.8.0 upgrade predecessor is exactly **v0.7.0**. Unknown future
+minor seeds still refuse. Physical redirection, OS file clipboard, host
+printer/serial/parallel acceptance and the remaining Stage 8/V1 requirements
+remain open.
+
+## Unreleased 0.9.0 release preparation
+
+Public stable remains **0.8.0 and published 0.8.0 artifacts stay immutable**.
+Candidate branch `release/0.9.0` was created from `master` `9b0d2d1` on
+2026-12-30. Scope, claims and remaining limitations are tracked in
+[RELEASE_0_9_0.md](RELEASE_0_9_0.md). This is a scoped capability release, not a
+v1.0.0 release; `release/0.9.0` contains the clean host-drive merge and keeps
+raw USB/URBDRC isolated on the unmerged backup/device branches. The explicit
+standalone upgrade predecessor is **v0.8.0** (`0.9.1 -> 0.9.0` for the patch
+line); future unassigned minors such as **0.10.0** still refuse. Iteration 556
+adds the seed/tests and records the frozen scope; the ten manifests and CMake/
+native project are aligned at **0.9.0** on the unpublished branch (Iteration
+557, `811d616`), and both standalone production locks are bound to exact local
+0.9.0 archives built from that clean commit. Iteration 558 closes the local
+prepublication gates: full versioned `pnpm check` **1437 passed / 303 skipped /
+0 failed / 0 cancelled** (1740 total), Windows bundled CTest **56/56**, GCC 8.3
+container CTest **57/57**, foundation CTest **36/36**, four exact-archive
+Windows consumers, SBOM/known-secret audits, ten npm dry-runs and Windows
+standalone candidates/lifecycle checks. No 0.9.0 tag, public archive or
+publication has been made at this checkpoint; public delivery is separate.
+[Iteration 557](ITERATION_557.md), [Iteration 558](ITERATION_558.md).
+
+## Historical 0.7.0 delivery and 0.8.0 prepublication checkpoints
+
+The following preserves earlier checkpoints; current public release is **0.8.0**.
+
 Current public capability release: **0.7.0**, bounded bridge-host device
 metadata inventory through the SDK, four adapters and standalone operator CLI.
 Private immutable `v0.7.0` is `afc7f40`, merged into `master` at `52db030`;
@@ -14,31 +64,27 @@ loopback-RDP qualification also pass. Owned GNU test contexts are removed.
 [Public delivery, exact hashes and limits](RELEASE_0_7_0.md#public-delivery).
 
 The accepted 0.7.0 upgrade predecessor is exactly **v0.6.0**. Unknown future
-minor seeds still refuse. Physical redirection, OS file clipboard and the
-remaining Stage 8/V1 requirements remain open.
+minor seeds refuse.
 
-## Unreleased 0.8.0 release preparation
-
-Public stable remains **0.7.0**. The candidate `release/0.8.0` branch was
-created from shared baseline `9d6a003`; candidate scope, residual experimental
-Stage 8 paths, excluded features and required gates are tracked in
-[RELEASE_0_8_0.md](RELEASE_0_8_0.md). Iteration 505 freezes those claims and
-records CON-03 independent proxy profiles and CON-05 live authentication
-refusal as explicit 0.8.0 release limitations while leaving both V1 gates open;
-the inherited Stage 8 paths stay outside accepted claims under the documented
-experimental/private boundary. Iteration 506 aligns the ten manifests, CMake
-and both standalone production locks at **0.8.0**, with the locks bound to
-exact locally built 0.8.0 npm/runtime archives from clean source commit
-`e3dc8df`. A 0.8.0 release explicitly uses the public **v0.7.0** as its
-standalone upgrade predecessor; Iteration 503 adds the seed and manifest
-controls while unassigned future minors (for example 0.9.0) still refuse.
-Iterations 507-509 close full Windows/Linux checks, native/compiler CTest,
-exact-archive consumers, SBOM/secret/MSI-policy audits, local standalone
-candidates and owned Astra/RED OS 0.7.0-to-0.8.0 upgrades. Iteration 510 closes
-hosted Windows Server 2025/Ubuntu 24.04 standalone candidate acceptance and
-hosted source CI after three retained candidate attempts and narrow CI harness
-fixes. Stable 0.8.0 tag/publication and final public delivery remain pending;
-public 0.7.0 artifacts remain immutable.
+The candidate `release/0.8.0` branch was created from shared baseline
+`9d6a003`; candidate scope, residual experimental Stage 8 paths, excluded
+features and required gates are tracked in [RELEASE_0_8_0.md](RELEASE_0_8_0.md).
+Iteration 505 freezes those claims and records CON-03 independent proxy profiles
+and CON-05 live authentication refusal as explicit 0.8.0 release limitations
+while leaving both V1 gates open; the inherited Stage 8 paths stay outside
+accepted claims under the documented experimental/private boundary. Iteration
+506 aligns the ten manifests, CMake and both standalone production locks at
+**0.8.0**, with the locks bound to exact locally built 0.8.0 npm/runtime
+archives from clean source commit `e3dc8df`. A 0.8.0 release explicitly uses the
+public **v0.7.0** as its standalone upgrade predecessor; Iteration 503 adds the
+seed and manifest controls while unassigned future minors (for example 0.9.0)
+still refuse. Iterations 507-509 close full Windows/Linux checks,
+native/compiler CTest, exact-archive consumers, SBOM/secret/MSI-policy audits,
+local standalone candidates and owned Astra/RED OS 0.7.0-to-0.8.0 upgrades.
+Iteration 510 closes hosted Windows Server 2025/Ubuntu 24.04 standalone
+candidate acceptance and hosted source CI after three retained candidate
+attempts and narrow CI harness fixes. Final public publication and exact
+public identities are recorded in [RELEASE_0_8_0.md](RELEASE_0_8_0.md#public-delivery).
 [Iteration 504](ITERATION_504.md), [Iteration 505](ITERATION_505.md),
 [Iteration 506](ITERATION_506.md), [Iteration 507](ITERATION_507.md),
 [Iteration 508](ITERATION_508.md), [Iteration 509](ITERATION_509.md),
@@ -46,11 +92,11 @@ public 0.7.0 artifacts remain immutable.
 
 The inherited printer-cache worker binding remains experimental/private,
 opt-in only and outside accepted 0.8.0 claims. Public printer selection, RDPDR
-print jobs and actual OS spooling remain unaccepted; the release branch does
-not advertise them as delivered capabilities. Public 0.7.0 artifacts remain
+print jobs and actual OS spooling remain unaccepted; the release does not
+advertise them as delivered capabilities. Public 0.7.0 artifacts remain
 immutable.
 
-## Historical 0.6.0 delivery and 0.7.0 preparation
+## Earlier 0.6.0/0.5.0 history
 
 The following preserves earlier checkpoints; current release status is above.
 

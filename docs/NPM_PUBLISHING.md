@@ -5,10 +5,11 @@ GitHub owner `SensNyaha`, npm scope `@freerdp-bridge`. Ручная очеред
 остановлена; не возобновлять её автоматически. Исторические сведения о
 staging ниже сохранены, но staging сам по себе не устраняет ручную 2FA.
 
-Текущая приёмка: **0.5.0 полностью опубликован в npm** — десять exact accepted
-архивов, пять успешных OIDC workflows и все четыре fresh registry-only consumers
-на Windows/Linux; [проверки](RELEASE_0_5_0.md#public-delivery). Финальные standalone установщики
-также опубликованы и проверены в этом отчёте. Историческая 0.2.5 также полностью
+Текущая приёмка: **0.8.0 полностью опубликован в npm** — десять exact accepted
+архивов latest 0.8.0 с совпадающими SRI и provenance metadata, пять успешных OIDC
+workflows; [проверки](RELEASE_0_8_0.md#public-delivery). Финальные standalone
+установщики также опубликованы и проверены в этом отчёте. Историческая
+[приёмка 0.5.0](RELEASE_0_5_0.md#public-delivery) сохранена. Историческая 0.2.5 также полностью
 публична; [её приёмка](ITERATION_457.md).
 **0.2.2 полностью опубликован**, точные публичные bytes и
 свежие Windows/Linux registry-only consumers проходят

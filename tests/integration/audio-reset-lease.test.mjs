@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   NativeSessionWorker,
   SessionManager,
@@ -63,6 +64,14 @@ for (const codec of ['pcm', 'opus'])
         assert.ok(events.length < 8);
         events.push(event);
       });
+      // The fixture source is stalled after its initial packet: control stays responsive.
+      await delay(200);
+      assert.equal(events.length, 0);
+      assert.equal(
+        manager.get(session.sessionId, principal).state,
+        'connected',
+      );
+      assert.equal(lease.audio.state.availability, 'ready');
       await assert.rejects(attach('control').resetAudio(1n), {
         code: 'ATTACH_INVALID',
       });

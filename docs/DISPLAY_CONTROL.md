@@ -173,6 +173,9 @@ linked native fixtures. This does not establish browser rendering across resize,
 Windows-server acceptance, full DVC parser/resource limits or soak stability.
 
 The public lease/browser implementation and actual XRDP resize evidence are recorded
-in [Iteration 19](history/iterations/001-050.md#iteration-019). Windows-server resize, full DVC resource audit
-and the 30-minute desktop gate remain open. Automatic viewport policy is optional
+in [Iteration 19](history/iterations/001-050.md#iteration-019). [Iteration 515](ITERATION_515.md)
+adds repeated six-cycle resize/restore with live wheel/pointer input and
+bounded queue/RSS measurements on RED OS 7.3 XRDP, Astra Linux 1.7.5 XRDP and
+Windows 10, closing GFX-03 for those named live targets. Windows Server resize,
+full DVC resource audit and the 30-minute desktop gate remain open. Automatic viewport policy is optional
 follow-up; broader scale/layout support is outside current scope under ADR-011.

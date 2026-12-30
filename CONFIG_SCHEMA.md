@@ -17,6 +17,11 @@ type SessionCreate = {
     preferIPv6?: boolean;
     forceIpVersion?: 4 | 6 | null;
   };
+  ssh?: {
+    host: string;              // validated jump host; host-policy allowlisted
+    port?: number;             // default 22
+    username: string;          // host-policy allowlisted route
+  };
   auth: {
     username?: string;
     domain?: string;
@@ -93,7 +98,10 @@ type SessionCreate = {
   redirection?: {
     drives?: Array<{
       name: string;
-      source: { kind: 'session-sandbox'; subdir: string } | { kind: 'host-path'; path: string };
+      source:
+        | { kind: 'session-sandbox'; subdir: string }
+        | { kind: 'host-drive' }
+        | { kind: 'host-path'; path: string };
       readOnly?: boolean;
     }>;
     thinclientDrives?: Array<{
@@ -148,7 +156,7 @@ type SessionCreate = {
 - Hostnames maximum 253 characters; logical drive/printer/share names have strict printable allowlists.
 - Dimensions are capped by policy; default hard limit 7680×4320 until explicitly raised.
 - `maxFps` <= 60 in v1.
-- Host paths require an administrator policy and cannot be supplied by an ordinary untrusted client.
+- Host paths require an administrator policy and cannot be supplied by an ordinary untrusted client. Session `host-path` drive sources are rejected; policy-gated host drives are selected only by alias through `source: { kind: 'host-drive' }` and `SessionManagerOptions.hostDrives.allow` (`{ name, path, readOnly? }`, up to 8 absolute host directories or removable-volume roots). Trusted paths never enter session JSON, snapshots, logs, errors or metrics, and `hostDriveNames` enforces the alias allowlist. Host-drive read-only policy is monotonic. Descriptor validation rejects relative paths, control characters and `.`/`..` components; alias, combined DOS name and case-insensitive path uniqueness apply across managed and host drives, with at most 32 total RDPDR shares.
 - Serial/parallel device paths are resolved against an allowlist.
 - USB matching is declarative; never accept shell snippets or raw FreeRDP command text.
 - Custom static/dynamic channels must be on a server allowlist.
@@ -157,6 +165,39 @@ type SessionCreate = {
   bounded native-redacted per-session FreeRDP diagnostic logging; default is
   OFF. Effective settings require the worker capability and are refused on
   older workers. See [logging contract](docs/CONNECTION_CORE.md#freerdp-diagnostic-logging).
+- `gateway.enabled: true` requires a valid host (DNS, dotted IPv4 or
+  unbracketed IPv6), optional port (default 443) and transport (default
+  `auto`). `gateway.enabled: false` must not include other gateway fields.
+  Same credentials requires target username/password and forbids separate
+  gateway credentials; separate credentials require nonempty gateway
+  username/password (optional domain); access-token mode requires a nonempty
+  `accessToken` and forbids username/domain/password. Credential modes are
+  mutually exclusive, gateway plus a non-null proxy is refused, and an enabled
+  gateway requires target username/password for the RDP logon. Gateway route
+  fields are non-secret; passwords/token use private worker IPC only. See
+  [gateway wire contract](PROTOCOL.md) and [connection core](docs/CONNECTION_CORE.md).
+- `auth.mode: 'restricted-admin'` and `auth.passwordHash` are privileged paths
+  admitted only by trusted host policy `SessionConfigPolicy.restrictedAdmin:
+  true` (also `SessionManagerOptions.restrictedAdmin: true` when using the
+  manager). Untrusted session JSON, omitted policy or `restrictedAdmin: false`
+  is refused. Restricted-admin requires nonempty `auth.username` and either a
+  nonempty `auth.password` (**1..4096** UTF-8 bytes, password mode) or an
+  exactly 32-character hexadecimal `auth.passwordHash` (pass-the-hash mode with
+  `auth.password` absent). `auth.passwordHash` without `mode: 'restricted-admin'`
+  is refused. Enabled `gateway`, non-null `proxy` and TLS-only
+  `security.protocol: 'tls'` are refused; `auto`/`nla` security is accepted.
+  Neither mode is persisted by the manager and reconnect is refused. See
+  [connection core](docs/CONNECTION_CORE.md) and [protocol schema 22](PROTOCOL.md).
+- `ssh` is an additive policy-gated Node-managed SSH jump route (default port
+  22, validated host and username). It requires trusted policy
+  `SessionConfigPolicy.sshJump`/`SessionManagerOptions.sshJump` with exact
+  `allowedTargets`, host-owned `identityFile` and strict `knownHostsFile`.
+  Omitted/mismatched policy, enabled Gateway, non-null proxy and target
+  `preferIPv6`/`forceIpVersion` are refused. Node opens one single-use loopback
+  tunnel for the worker, uses strict OpenSSH host-key verification and key-only
+  authentication, preserves original target certificate/server-name validation
+  and never puts key/credential material in argv or environment. See
+  [SSH jump contract](docs/SSH_JUMP.md) and [ADR-013](docs/adr/ADR-013-ssh-jump-transport.md).
 - Secrets are marked with schema metadata and redacted recursively in logs/errors.
 
 ## Trusted host-printer admission (unreleased)
@@ -169,7 +210,7 @@ an explicit, exactly matching name. Other privileged settings remain refused.
 Queue/driver bindings and quotas are resolved separately by the trusted Node
 SDK; browser input cannot supply those bindings or enlarge the policy.
 
-This validates policy metadata only. Public 0.7.0 still has no physical printer
+This validates policy metadata only. Public 0.8.0 still has no physical printer
 capability. Native admission and actual printer/Windows-driver integration gates
 remain open. [Implementation scope and limits](DEVICE_REDIRECTION.md#mode-a-bridge-host-printer).
 

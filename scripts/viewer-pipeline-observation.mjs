@@ -7,6 +7,10 @@ const fields = [
   'encodeMaxUs',
   'maxReadBatch',
   'maxReadBatchUs',
+  'paintToSendFrames',
+  'paintToSendMeanUs',
+  'paintToSendP95Us',
+  'paintToSendMaxUs',
 ];
 
 /** One awaited native query; unavailable evidence is never an all-zero sample. */
@@ -24,7 +28,14 @@ export async function readViewerPipelineObservation(worker) {
       ) ||
       stats.encodeMeanUs > stats.encodeMaxUs ||
       stats.encodeP95Us > stats.encodeMaxUs ||
-      stats.maxReadBatch > stats.rdpChecks
+      stats.maxReadBatch > stats.rdpChecks ||
+      stats.paintToSendFrames > stats.encodedFrames ||
+      stats.paintToSendMeanUs > stats.paintToSendMaxUs ||
+      stats.paintToSendP95Us > stats.paintToSendMaxUs ||
+      (stats.paintToSendFrames === 0 &&
+        (stats.paintToSendMeanUs !== 0 ||
+          stats.paintToSendP95Us !== 0 ||
+          stats.paintToSendMaxUs !== 0))
     )
       return null;
     return stats;

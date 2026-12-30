@@ -1,6 +1,6 @@
 {
   "name": "freerdp-node-bridge-workspace",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "packageManager": "pnpm@10.11.0",
   "engines": {
@@ -20,6 +20,7 @@
     "build:dependencies": "node scripts/build-dependencies.mjs",
     "build:freerdp": "node scripts/build-freerdp.mjs",
     "build:bundled": "node scripts/build-bundled.mjs",
+    "build:freerdp-smoke": "node scripts/build-bundled.mjs --smoke",
     "test:bundle": "node --test tests/packaging/*.test.mjs"
   },
   "devDependencies": {

@@ -1,13 +1,17 @@
 # Отдельные GitHub repositories и публикация принятых архивов
 
-Текущий публичный набор — **0.7.0**: все пять main/tag/Release refs сверены,
-десять npm-пакетов опубликованы через OIDC, восемь fresh Windows/Linux consumers
-проходят. Установщики автоматически добавлены в core Release по push в main;
-их финальные хеши и установка/обновление на Astra/RED OS проверены.
-[Публичная приёмка](RELEASE_0_7_0.md#public-delivery). Все десять latest/SRI
-сверены; инвентаризация проверена в npm и portable/installed standalone.
-Ниже сохранена история первоначального
-развёртывания 0.2.4; она не заменяет текущий статус.
+Текущий публичный набор — **0.8.0**: все пять main/tag/Release refs сверены,
+десять точных npm-пакетов опубликованы через OIDC и latest 0.8.0 с совпадающими
+SRI и provenance metadata, пять GitHub Releases содержат exact assets, семь
+финальных public standalone файлов скачаны и сверены с checksum list. Финальные
+хостинговые Windows Server 2025/Ubuntu 24.04 builds и installed 0.7.0-to-0.8.0
+upgrades, публикация и post-publication Windows MSI qualification проходят;
+fresh registry-only consumers и installed 0.7.0-to-0.8.0 upgrades на Astra/RED
+OS для финальных public bytes проходят. Prepublication exact-archive consumers,
+SBOM/CTest остаются отдельно помеченным source/build evidence.
+[Публичная приёмка](RELEASE_0_8_0.md#public-delivery).
+Ниже сохранена история первоначального развёртывания 0.2.4; она не заменяет
+текущий статус.
 
 Реализация готовится на `feature/github-delivery-oidc` после локального
 `v0.2.4` (`4b018fc`). GitHub owner — **SensNyaha**, npm scope —

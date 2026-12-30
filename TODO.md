@@ -1,18 +1,139 @@
 # TODO — implementation plan
 
-Current public capability release: **0.7.0**, bounded bridge-host device
-metadata inventory through the SDK, four adapters and standalone operator CLI.
-Private immutable `v0.7.0` is `afc7f40`, merged into `master` at `52db030`;
-the public core tag is `dbf6ca5`. All ten exact npm packages are latest 0.7.0,
-all five OIDC workflows/Releases pass, and eight fresh registry consumers pass
-on Windows/Linux (12 inventory and 15 synthetic-RDP managed-file profiles).
-Seven final standalone files and public checksum/manifest identities are
-verified. Final 0.6.0-to-0.7.0 upgrades pass Windows Server 2025, Ubuntu 24.04,
-Astra 1.7.5 and RED OS 7.3, including Linux service-account inventory.
-Published native NTFS exhaustion and installed Windows MSI/LocalService/
-loopback-RDP qualification also pass. Owned GNU test contexts are removed.
-[Public delivery, exact hashes and limits](docs/RELEASE_0_7_0.md#public-delivery).
-Physical redirection, OS file clipboard and the remaining Stage 8/V1 gates remain open.
+Current public capability release: **0.8.0**, scoped connection-core, proxy,
+TLS/trust, bounded reconnect, idle-timeout, input-release and diagnostic logging
+capabilities through the SDK, four adapters and standalone distributions.
+Private immutable `v0.8.0` is `f58edde`; the public core tag is `492ac33`. All
+ten exact npm packages are latest 0.8.0 with matching SRI and registry
+provenance metadata; all five OIDC workflows and GitHub Releases pass. Final
+hosted standalone run `51800413447` passes Windows Server 2025 and Ubuntu 24.04
+builds, installed 0.7.0-to-0.8.0 upgrades, publication and post-publication
+Windows MSI resource qualification. Seven final public standalone files are
+downloaded and hash-verified against manifest, Release digests and checksum
+list. Eight fresh public registry-only consumers and final public DEB/RPM
+Astra Linux 1.7.5/RED OS 7.3 0.7.0-to-0.8.0 upgrades pass on final public
+bytes. Prepublication exact-archive consumers, SBOM/secret/MSI-policy audits
+and native/compiler CTest remain separately recorded source/build evidence.
+[Public delivery, exact hashes and limits](docs/RELEASE_0_8_0.md#public-delivery).
+CON-02 live Gateway closed for the named Windows Server 2022 RD Gateway HTTP
+same/separate profile with [Iteration 545](docs/ITERATION_545.md); RPC
+transport, PAA access-token and wider Windows Server profiles remain open.
+AUDIO-02 live microphone lifecycle closed for the named Windows Server 2022 /
+Edge profile with [Iteration 546](docs/ITERATION_546.md): real host microphone
+without generated audio, PCM/Opus grant and denial, start/stop, detach during
+capture, fresh-token reattach and remote WinMM recording with isolated bursts
+and silent denials. The iteration also adds the guarded 48/44.1 kHz worker
+AUDIN profile and fixes Edge Opus timestamp rounding; AUDIO-01, AUDIO-03,
+wider Windows/XRDP and performance/resource gates remain open.
+PRINT-07 closed for the named Windows 10 and Windows Server 2022 generic-driver
+browser-spool profiles with [Iteration 547](docs/ITERATION_547.md): installed
+`Generic / Text Only` driver, default `Virtual` printer on `TS001`, one ready
+notice/job, byte-identical 69-byte downloaded reference output, and no host
+queue or print helper opened. PRINT-06 physical printers and wider server SKUs
+remain open.
+Policy-gated driver-free RDPDR host-drive redirection is implemented for
+trusted deployment aliases ([Iteration 550](docs/ITERATION_550.md)): mstsc-style
+host-folder/removable-volume aliases, private CONFIGURE schema 24, handle-
+relative reparse-refusing native backend, monotonic read-only enforcement and
+live Windows Server 2022 remote CRUD/read-only/missing-path verification.
+[Iteration 551](docs/ITERATION_551.md) verifies a physical JetFlash Transcend
+32GB NTFS removable flash root (`F:\`); [Iteration 552](docs/ITERATION_552.md)
+records GCC 8.3 compilation and live Astra Linux 1.7.5 host-drive checks;
+[Iteration 553](docs/ITERATION_553.md) verifies active removal/same-volume
+reinsertion recovery in the same session. USB/URBDRC remains on its separate
+unmerged branch with open DEVICE-03 gates.
+Physical redirection, OS file clipboard implementation
+(explicitly disabled and verified under CLIPFILE-01), host printer/serial/
+parallel acceptance and wider Stage 8/V1 gates remain open. CON-03 and CON-05
+closed on the shared branch with Iterations 514 and 513 (wider Windows Server
+OS profiles remain open); the immutable 0.8.0 release record keeps its original
+release-scope limitation.
+
+Release preparation (2026-12-30): candidate `release/0.9.0` was created from
+`master` `9b0d2d1`; scope, named host-drive/transport/redirection claims,
+limitations and open V1 gates are recorded in
+[RELEASE_0_9_0.md](docs/RELEASE_0_9_0.md). The explicit standalone upgrade
+predecessor is **v0.8.0**; future unassigned minors (for example 0.10.0) still
+refuse. Public stable remains 0.8.0 and its artifacts are immutable; the ten
+manifests and CMake/native version are aligned at 0.9.0 on the unpublished
+branch, and both standalone production locks are bound to exact local 0.9.0
+archives built from clean `811d616`. Iteration 558 closes local prepublication
+verification: full `pnpm check` **1437/303/0/0** (1740 total), bundled CTest
+**56/56**, GCC 8.3 CTest **57/57**, foundation CTest **36/36**, four exact-
+archive Windows consumers, SBOM/known-secret audits, ten npm dry-runs and
+Windows standalone candidates/lifecycle checks pass. No 0.9.0 tag or public
+archive exists at this prepublication checkpoint. [Iteration
+556](docs/ITERATION_556.md), [Iteration 557](docs/ITERATION_557.md) and
+[Iteration 558](docs/ITERATION_558.md) record the baseline, archive/lock
+binding and verification closure.
+
+Pre-release audit hardening (2026-12-27): `WorkerProcess.connect()` now reserves
+its single connection attempt immediately before the first await and rejects
+concurrent/repeated calls with `INVALID_STATE` while preserving retry after
+synchronous validation refusals ([Iteration 532](docs/ITERATION_532.md),
+refined in [Iteration 533](docs/ITERATION_533.md)). SSH jump now uses a
+per-session 256-bit authenticated HTTP CONNECT endpoint over private-IPC
+credential delivery, rejects foreign/unauthenticated/malformed clients before
+OpenSSH spawn/target contact, preserves the original target identity and
+refuses restricted-admin composition ([Iteration 533](docs/ITERATION_533.md)).
+An automatic `freerdp-smoke` workflow builds pinned FreeRDP 3.32.1 on
+Windows/MSVC and Linux/GCC 8.3 for connection/IPC/protocol/native/build changes
+and runs worker start, strict/prompt certificate refusal, bounded close and
+empty-runtime cleanup checks ([Iteration 534](docs/ITERATION_534.md)). The
+managed RDPDR static gate now replays an early XRDP 0.9.23 `Server User Logged
+On` after the capability exchange so redirected drives are announced on Astra
+Linux 1.7.5 ([Iteration 535](docs/ITERATION_535.md)). The dedicated six-phase
+load-lab run (combined active 1080p desktop, PCM audio and 16 MiB redirected
+file transfer at 0/5/10% loopback RDP packet loss) is recorded separately for
+Astra Linux 1.7.5/GCC 8.3 and RED OS 7.3/GCC 11 in
+[Iteration 535](docs/ITERATION_535.md), bound to source commit `8acc0a2…` and
+exact worker SHA-256 values with p50/p95/max latency, queue depth, CPU and RSS
+evidence. [Iteration 538](docs/ITERATION_538.md) separately closes FILE-04 for
+the named Astra Linux 1.7.5 / RED OS 7.3 XRDP PCM live load profiles with
+active desktop capture, pointer input, control pings and a verified 16 MiB
+redirected-drive transfer. [Iteration 540](docs/ITERATION_540.md) closes
+SYS-01 for the named Astra/RED OS XRDP profiles using real loopback `tc`
+netem (10 ms base + 0-5 ms jitter one-way, 5%/10% loss) with active 320x240
+`glxgears`, PCM audio, pointer input/control pings, verified 2 MiB file
+transfer, bounded queues, coalesced stale revisions, CPU/RSS and same-session
+recovery after qdisc teardown; diagnostic full-screen congestion limitation is
+recorded there. AUDIO-03, GFX-04 and SYS-04 remain open: browser
+decode/render, microphone/end-to-end audio, wider high-bandwidth scenes and
+the complete PERFORMANCE.md report remain open. [Iteration 541](docs/ITERATION_541.md)
+adds private worker paint-to-send diagnostics and live Astra XRDP
+static-text/scrolling/video browser measurements: decode/render, browser queue
+and cursor-state transport pass, but the 40 ms framebuffer-to-packet p95 budget
+is missed on static-text/scrolling (video passes); GFX-04/SYS-04 stay open.
+[Iteration 542](docs/ITERATION_542.md) adds event-driven `MEDIA_DIRTY` wakeups,
+bounded paint-settle/coalescing, faster BGRA-to-I420 conversion and latency
+options; the named Astra XRDP primary H.264 path now records paint-to-send p95
+35.687/35.098/34.165 ms (static-text/scrolling/video; repeat 37.211/36.974/
+32.028 ms) with browser decode/render 1.6–2.2 ms and queue 0.2 ms, while the
+JPEG fallback remains over 40 ms on static-text/scrolling (51.182/44.688 ms).
+GFX-04/SYS-04 remain open for the JPEG fallback, wider profiles/soak and full
+performance report; published 0.8.0 artifacts/tags are unchanged.
+[Iteration 543](docs/ITERATION_543.md) closes **PRINT-03**, **PRINT-04** and
+**PRINT-05** for the named local/live profiles: Astra Linux 1.7.5 and RED OS
+7.3 raw CUPS virtual queues captured exact fixed 54,798-byte one-page PDFs and
+passed queue-unavailable/timeout/cancellation checks; Windows 10 Winspool with
+`Generic / Text Only` and a file-backed local port completed an exact
+54,800-byte PDF, started/stopped the broker and contained missing/removed queue
+failures; cancel before/during/after spooling, RDP disconnect, worker/helper
+kill ownership, bounded retained jobs, joined cleanup and a live sibling
+Astra XRDP session staying connected while the printer worker was killed all
+passed. Local Winspool actual process tests passed 30/30 and focused
+Node/native printer checks passed. PRINT-07 was later closed for the named
+Windows 10 and Windows Server 2022 generic-driver browser-spool profiles in
+[Iteration 547](docs/ITERATION_547.md); PRINT-06 physical/vendor printers and
+wider server SKUs remain open. Published 0.8.0 artifacts/tags are unchanged.
+[Iteration 544](docs/ITERATION_544.md) closes **SYS-02** for the named live
+30-idle + 4-active-media profile on Astra Linux 1.7.5 and RED OS 7.3 XRDP:
+34 temporary independent accounts (17 per guest), per-principal and global
+`SESSION_LIMIT` refusals with no worker allocation, live stalled-endpoint
+`RDP_CONNECT_TIMEOUT` failure with all 33 siblings surviving, replacement,
+60.115 s soak (120 checks), 278-347 captured JPEG frames per active session,
+complete manager/worker/runtime cleanup and guest account/process teardown.
+No product source changed; published 0.8.0 artifacts/tags remain immutable.
 
 ## Earlier delivery checkpoints
 
@@ -675,7 +796,7 @@ Current stage acceptance:
 | 6 — audio | IN PROGRESS | User accepts named current Release three-minute Windows Opus/200 ms listening; numeric publication stalls/discontinuities, other profiles, recording, broader ready-source recovery and measured LAN queue target remain |
 | 7 — clipboard/drives | IN PROGRESS | Named headed browser/host Clipboard API ↔ Windows Notepad and owned XRDP 0.10.1/Tk Unicode roundtrips, actual permission refusal and joined viewer/PID/runtime cleanup pass; wider producer/server/direction/quota/isolation/formats and managed-drive CRUD remain |
 | 8 — devices | TODO | Implementation and per-advertised-device integration matrix |
-| 9 — advanced settings | IN PROGRESS | Remaining Gateway/proxy/reconnect/channel settings and broader IP/appearance/platform integration |
+| 9 — advanced settings | IN PROGRESS | Remaining broader Gateway/proxy profiles, reconnect/channel settings and broader IP/appearance/platform integration |
 | 10 — release | IN PROGRESS | Deployment/installers, resource/network/concurrency soak and complete regression |
 | 11 — extensions | OPTIONAL TODO | Separate capability-gated extensions; not required for v1 |
 
@@ -1895,7 +2016,7 @@ Wire details: [IPC foundation](docs/IPC_FOUNDATION.md). Audit and iteration repo
 - [x] DONE — Heartbeat and graceful shutdown. Real-worker and adversarial fake-worker deadline/watchdog tests; `316cdc0`.
 - [x] DONE — Length limits and parser unit tests. Header checked before body allocation; malformed/truncated inputs fail without input disclosure. `1672590`.
 - [x] DONE for bounded local Linux smoke — libFuzzer IPC target and seeded run: 2,074,807 executions in 21 seconds with ASan/UBSan and zero failure. Six other portable parser targets also pass. Extended/upstream fuzzing and actual CI remain open. [Target](native/ipc/fuzz.cpp), [evidence](docs/history/iterations/151-200.md#iteration-184).
-- [~] IN PROGRESS — Parent-death handling and private runtime directory cleanup. Windows and actual Linux framed-pipe parent-death/cleanup and 100 sequential worker tests pass. Windows private ACL creation/startup is implemented. Verified schema-1 ownership adds bounded orphan recovery after simultaneous Node/worker hard kill, live-owner/worker protection, finite scans and joined cancellation on both OSes. Windows supervisor, Windows/Linux portable, new-version installed upgrades and public 0.3.0 release acceptance pass. Broader multi-user/service isolation remains open. [Current recovery evidence](docs/RUNTIME_RECOVERY.md#030-public-delivery), [earlier Linux evidence](docs/history/iterations/151-200.md#iteration-184).
+- [~] IN PROGRESS — Parent-death handling and private runtime directory cleanup. Windows and actual Linux framed-pipe parent-death/cleanup and 100 sequential worker tests pass. Windows private ACL creation/startup is implemented. Verified schema-1 ownership adds bounded orphan recovery after simultaneous Node/worker hard kill, live-owner/worker protection, finite scans and joined cancellation on both OSes. Windows supervisor, Windows/Linux portable, new-version installed upgrades and public 0.3.0 release acceptance pass. [Iteration 531](docs/ITERATION_531.md) closes **SYS-03** for named local/installed/standalone profiles with fresh 43-test recovery/ownership/capacity run (2 Linux-only skips), native recovery tests, Windows standalone 10/10 and portable 1/1, retained public 0.8.0 installed-service/connected-crash evidence on Astra/RED OS, Windows Server 2025/Ubuntu 24.04 and npm consumers. Broader multi-user/service isolation and new packaging targets remain open under this Stage 1 item. [Current recovery evidence](docs/RUNTIME_RECOVERY.md#030-public-delivery), [earlier Linux evidence](docs/history/iterations/151-200.md#iteration-184).
 
 **Gate:** Node test supervisor can spawn 100 sequential workers, exchange heartbeats, kill/restart without leaked processes/files.
 
@@ -2008,7 +2129,7 @@ bounds. A full repeat now passes; the first failure's cause remains unverified.
   [Evidence](docs/history/iterations/201-250.md#iteration-220).
 
 - [x] DONE on Windows and local Linux amd64/XRDP — Initialize headless FreeRDP GDI/framebuffer. Native codec tests and real 1080p Edge rendering verified; [Windows evidence](docs/history/iterations/001-050.md#iteration-005), [Linux producer evidence](docs/history/iterations/201-250.md#iteration-202). Broader server/platform/resource acceptance remains open.
-- [~] IN PROGRESS — Classic BeginPaint/EndPaint/DesktopResize and synchronous public GFX binding wired. Native GFX frame-end/inter-frame pixels, AVC420 IDR/predictive decode, reset, bounded surface/cache/command guards and teardown fixtures pass; actual XRDP browser regression passes. Actual negotiated GFX, AVC444/other compressed codecs, true scaled-output mapping, decoder resource limits and dynamic server resize remain open. [Contract](docs/GFX.md), [binding evidence](docs/history/iterations/001-050.md#iteration-014), [AVC420 evidence](docs/history/iterations/001-050.md#iteration-015).
+- [~] IN PROGRESS - Classic BeginPaint/EndPaint/DesktopResize and synchronous public GFX binding wired. Native GFX frame-end/inter-frame pixels, AVC420 IDR/predictive decode, reset, bounded surface/cache/command guards and teardown fixtures pass; actual XRDP browser regression passes. [Iteration 518](docs/ITERATION_518.md) verifies GFX-02 decoder admission/resource caps: Windows MSVC and Linux GCC 8.3 linked CTest admission/Gfx/GDI/DRDYNVC suites pass 6/6 each, Windows linked peak RSS <= 95.5 MiB, Linux Clang 18 ASan/UBSan admission tests pass and both AVC/GFX-PDU libFuzzer targets complete 61 seconds without crash/sanitizer reports (865,865/3,717,269 runs; peak 261/265 MiB under 512 MiB). [Iteration 522](docs/ITERATION_522.md) records live negotiated profiles on Windows 10 (classic-24 and RDPGFX CAPVERSION_81/CAVIDEO-32) and owned XRDP (0.9.21 classic fallback and 0.10.1 RDPGFX CAPVERSION_81/CAPROGRESSIVE+PLANAR) with readable 1080p text/first frame, cursor state/replay, resize/restoration and reattachment replay. AVC420 was not selected live; AVC444/other compressed codecs, true scaled-output mapping, Windows Server profiles, long-soak total decoder allocations and remote dynamic server resize remain open. [Contract](docs/GFX.md), [binding evidence](docs/history/iterations/001-050.md#iteration-014), [AVC420 evidence](docs/history/iterations/001-050.md#iteration-015), [GFX-02 evidence](docs/ITERATION_518.md), [GFX-01 evidence](docs/ITERATION_522.md).
 - [~] IN PROGRESS — Native Display Control binds negotiated caps and one bounded layout; private IPC/Node and public control leases expose opt-in, typed results, server-observed generations and deadlines. Actual XRDP browser resize/restoration, display replay, fresh AVC IDRs/JPEG configs, nonfatal input pause and transmitted media ACK preservation pass. The named private native Windows RDP resize/restoration passes with fresh AVC IDRs and JPEG, and public Edge/H.264/JPEG resize/restoration passes with display/cursor replay and reattachment; local fake IPC/media regressions pass 10/10 and 26/26. Broader Windows server profiles, DVC resource audit and soak acceptance remain open. The single-primary layout at 100% scale satisfies ADR-011; automatic viewport policy is optional follow-up and wider layouts are outside current scope. [Contract](docs/DISPLAY_CONTROL.md), [native evidence](docs/history/iterations/001-050.md#iteration-017), [IPC/XRDP evidence](docs/history/iterations/001-050.md#iteration-018), [public/browser evidence](docs/history/iterations/001-050.md#iteration-019), [Windows private-worker evidence](docs/history/iterations/301-350.md#iteration-350), [local regression](docs/history/iterations/351-400.md#iteration-351), [H.264 evidence](docs/history/iterations/351-400.md#iteration-352), [JPEG evidence](docs/history/iterations/351-400.md#iteration-353).
 - [~] IN PROGRESS — Rectangle accumulation uses a fixed 64-region set, conservative union/collapse, clipped revision changes and snapshot consumption after successful encode/send. Native coverage and public GDI/GFX callback tests pass; actual XRDP regression is recorded in [iteration 13](docs/history/iterations/001-050.md#iteration-013) and [iteration 14](docs/history/iterations/001-050.md#iteration-014). Partial-region encoding and actual negotiated GFX tracking remain pending; AVC/JPEG continue encoding full frames per ARCHITECTURE §4. [Contract](docs/DIRTY_REGIONS.md).
 - [x] DONE on Windows/XRDP — Public pointer callbacks extract bounded RGBA shape, hotspot, position and visibility; native conversion/state/parser tests and actual XRDP shape delivery/replay pass. [Contract](docs/CURSOR.md), [evidence](docs/history/iterations/001-050.md#iteration-012). Exact mono inversion and broader server/platform cases remain retained gaps.
@@ -2059,11 +2180,11 @@ and other remote acceptance gates remain open.
 Manual local Edge viewing: `test-xrdp-viewer.mjs ... h264 --manual`.
 [Launch commands](docs/DEVELOPMENT.md#manual-windowsxrdp-viewer).
 
-- [~] IN PROGRESS — Physical set-1 mapping, extended left/right/numpad and eight international physical positions implemented; native/Node/Edge fixtures pass. Symbols are not used for mapping, composition stays local and reset releases held positions. Remote keyboard-layout/IME/hardware gate remains pending. [Contract](docs/INPUT.md), [initial evidence](docs/history/iterations/001-050.md#iteration-008), [international positions](docs/history/iterations/001-050.md#iteration-034).
-- [~] IN PROGRESS — Browser modifiers reconcile before focused input; observed left/right sides survive canvas focus/resize pauses, missed releases are repaired, and Caps/Num/Scroll Lock synchronize after physical lock edges. Bounded pure/native and Edge/fake-control fixtures pass; actual remote layouts, AltGraph portability and no-stuck-key acceptance remain open. [Contract](docs/INPUT.md), [evidence](docs/history/iterations/001-050.md#iteration-020).
-- [~] IN PROGRESS — Explicit committed Unicode/IME textarea, bounded UTF-16BE private IPC and FreeRDP Unicode events implemented; native, pure, fake IPC/control and Edge composition fixtures pass. Server Unicode negotiation is required; no automatic retry of partial/uncertain delivery. The named Windows Notepad text/supplementary readback case now passes [iteration 303](docs/history/iterations/301-350.md#iteration-303); OS IME, line endings, broader application/platform profiles and direct canvas IME remain unverified. [Contract](docs/INPUT.md#committed-unicode-text), [initial evidence](docs/history/iterations/001-050.md#iteration-021).
-- [~] IN PROGRESS — Absolute coordinates and five buttons implemented; Edge captured-drag and native tracking tests pass. Real XRDP motion ACK and the named Windows left-button/application readback sequence pass; other remote button/platform and physical-device acceptance remain open. [Windows evidence](docs/history/iterations/301-350.md#iteration-303).
-- [~] IN PROGRESS — Both wheel axes and bounded fractional DOM pixel/line/page accumulation implemented; pure/Edge/control fixtures pass. Gesture context, focus/reset/resize pauses and idle gaps discard stale fractions; no new timer/queue or wire change. Actual remote wheel sensitivity and physical trackpad acceptance remain open. [Contract](docs/INPUT.md#fractional-wheel-and-trackpad-accumulation), [evidence](docs/history/iterations/001-050.md#iteration-022).
+- [~] IN PROGRESS — Physical set-1 mapping, extended left/right/numpad and eight international physical positions implemented; native/Node/Edge fixtures pass. Symbols are not used for mapping, composition stays local and reset releases held positions. [Iteration 519](docs/ITERATION_519.md) verifies the named live owned-XRDP/GTK3 XKB matrix with public physical scancodes: US/Russian/German exact editor readback, dead-key composition, AltGr, both Shift/Ctrl/Alt sides, CapsLock, NumLock on/off keypad and ScrollLock. [Iteration 521](docs/ITERATION_521.md) adds the named IBus Hangul OS-IME composition check; broader OS-IME and physical hardware acceptance remain pending. [Contract](docs/INPUT.md), [initial evidence](docs/history/iterations/001-050.md#iteration-008), [international positions](docs/history/iterations/001-050.md#iteration-034).
+- [~] IN PROGRESS — Browser modifiers reconcile before focused input; observed left/right sides survive canvas focus/resize pauses, missed releases are repaired, and Caps/Num/Scroll Lock synchronize after physical lock edges. Bounded pure/native and Edge/fake-control fixtures pass. [Iteration 519](docs/ITERATION_519.md) confirms actual remote X11/GTK modifier side keycodes, Ctrl left/right selection replacement, AltGr and Caps/Num/Scroll lock delivery in the named owned-XRDP profile; AltGraph browser portability, no-stuck-key physical hardware and broader platforms remain open. [Contract](docs/INPUT.md), [evidence](docs/history/iterations/001-050.md#iteration-020).
+- [~] IN PROGRESS — Explicit committed Unicode/IME textarea, bounded UTF-16BE private IPC and FreeRDP Unicode events implemented; native, pure, fake IPC/control and Edge composition fixtures pass. Server Unicode negotiation is required; no automatic retry of partial/uncertain delivery. The named Windows Notepad text/supplementary readback case now passes [iteration 303](docs/history/iterations/301-350.md#iteration-303). [Iteration 521](docs/ITERATION_521.md) verifies OS IME Hangul composition on owned XRDP/GTK3 (`한글 ` exact readback), Windows 10 WinForms committed multiline readback with Cyrillic/Japanese/U+1F600/U+1F680/combining/tab and observed LF-to-CRLF normalization, plus native/Node partial-failure no-retry tests. Broader IMEs/applications/direct canvas IME and non-ASCII committed Unicode on XRDP 0.9.21/0.10.1 (dropped in live checks) remain open. [Contract](docs/INPUT.md#committed-unicode-text), [initial evidence](docs/history/iterations/001-050.md#iteration-021).
+- [~] IN PROGRESS — Absolute coordinates and five buttons implemented; Edge captured-drag and native tracking tests pass. Real XRDP motion ACK and the named Windows left-button/application readback sequence pass; [Iteration 517](docs/ITERATION_517.md) adds remote Tk readback for all five buttons (`1,2,3,8,9`), captured drag and coordinates at normal, resized and restored live owned-XRDP layouts. Other remote button/platform and physical-device acceptance remain open. [Windows evidence](docs/history/iterations/301-350.md#iteration-303).
+- [~] IN PROGRESS — Both wheel axes and bounded fractional DOM pixel/line/page accumulation implemented; pure/Edge/control fixtures pass. Gesture context, focus/reset/resize pauses and idle gaps discard stale fractions; no new timer/queue or wire change. [Iteration 517](docs/ITERATION_517.md) records one live vertical and horizontal wheel event in each direction at normal, resized and restored owned-XRDP layouts; wheel sensitivity and physical trackpad acceptance remain open. [Contract](docs/INPUT.md#fractional-wheel-and-trackpad-accumulation), [evidence](docs/history/iterations/001-050.md#iteration-022).
 - [x] DONE in Edge/fake fixture — Only adjacent pointer moves are coalesced; transitions flush preceding motion. Independent remote cursor display now passes XRDP/Edge; measured latency and desktop soak gates remain open.
 - [x] DONE for target owned-XRDP release boundaries — Native pressed-state reset/retry, blur/disposal, detach, graceful close and stale lease cancellation are verified; Node worker-replacement transport-loss reconnects release inherited held input after the matching desktop renders. Live exact Astra Linux 1.7.5 and RED OS 7.3 XRDP checks with Control+Shift and left/right mouse, independent X11 readback, stale lease refusal and joined cleanup pass. Legacy Astra Linux 1.7.4 XRDP 0.9.21.1 aborts on input; Windows application hard-loss, physical hardware and layout/IME/touch gates remain separate. [Iteration 501](docs/ITERATION_501.md).
 - [~] IN PROGRESS — Native state, public RDPEI projection/registration and observable handshake gate implemented. Terminal IDs remain owned through transport writes; suspended native UP records drain before readiness in the RDPEI 1.0.1+/disabled-timestamp profile. Scoped public provider/retirement now follows Connection's RDP-thread lifecycle. Pure/public-call and actual-addin/fake-DVC tests pass. Contact dispatch/reset/resize/control wiring, timestamp-remoting/v1.0 compatibility, bounded IPC, browser capture and actual remote/physical touch remain open. Same-plugin DVC reopening is unimplemented. No touch capability is advertised. [Contract](docs/INPUT.md#terminal-contact-ownership-and-drain), [state](docs/history/iterations/001-050.md#iteration-023), [transport](docs/history/iterations/001-050.md#iteration-024), [registration](docs/history/iterations/001-050.md#iteration-025), [drain](docs/history/iterations/001-050.md#iteration-026), [provider/lifetime](docs/history/iterations/001-050.md#iteration-027).
@@ -2187,6 +2308,9 @@ broader format profiles and end-to-end acceptance are separate open work.
 | Browser microphone capture/permission owners | DONE in synthetic Edge fixtures — packetizer, Worklet, denied/late permission and cleanup; no physical capture | [121](docs/history/iterations/101-150.md#iteration-121), [122](docs/history/iterations/101-150.md#iteration-122), [126](docs/history/iterations/101-150.md#iteration-126) |
 | Explicit PCM/Opus microphone viewer | DONE in synthetic Edge/WS/fake-RDP fixtures — matching selection, gesture, stop/restart, source/controller loss | [143](docs/history/iterations/101-150.md#iteration-143), [144](docs/history/iterations/101-150.md#iteration-144) |
 | Protected transport telemetry | DONE — fixed-label output/input counters, credit and timing tested with fake RDP/real sockets | [72](docs/history/iterations/051-100.md#iteration-072), [145](docs/history/iterations/101-150.md#iteration-145) |
+| AUDIO-04 failure/recovery | DONE for local native/Node suites and named Astra Linux 1.7.5 / RED OS 7.3 XRDP PCM live profiles — malformed RDPSND PDU terminal failure, stalled source with responsive capture and bounded queues, device Close/reopen, public codec reset, worker `SIGKILL`/`WORKER_FAILED`, joined cleanup and preserved sentinel | [537](docs/ITERATION_537.md) |
+| AUDIN 48/44.1 kHz worker profile | DONE for the named Windows Server 2022 live profile — consistent PCM16 mono/stereo 48/44.1 kHz filtering, rate-aware 10 ms minimum, 960->882 rational resampling, exact rational cadence and DVC rate selection | [546](docs/ITERATION_546.md) |
+| AUDIO-02 microphone lifecycle | DONE for the named live Windows Server 2022 / Edge 159 profile — real host microphone PCM/Opus grant/deny, start/stop, detach during capture, fresh-token reattach and remote WinMM recording with isolated bursts and silence | [546](docs/ITERATION_546.md) |
 
 ### Remaining implementation and acceptance
 
@@ -2201,8 +2325,10 @@ broader format profiles and end-to-end acceptance are separate open work.
   [167](docs/history/iterations/151-200.md#iteration-167), [168](docs/history/iterations/151-200.md#iteration-168).
 - [~] Custom `audin-browser` source, browser microphone capture and packet
   transport: selected Windows/Linux PCM/Opus AUDIN/worker/Node/viewer path is implemented.
-  Actual XRDP input remains waiting epoch 0; negotiated ready input, physical
-  permission/device capture and remote application recording remain unverified.
+  Actual XRDP input remains waiting epoch 0; named Windows Server 2022
+  PCM/Opus live capture with the real host microphone, browser permission
+  grant/deny, detach/reattach and remote WinMM recording pass in
+  [546](docs/ITERATION_546.md); other Windows/XRDP platforms remain to verify.
   Twelve real Linux carrier/codec combinations pass; bounded negotiation counters
   now distinguish accepted DVC/validated formats/Open from waiting state.
   [144](docs/history/iterations/101-150.md#iteration-144), [169](docs/history/iterations/151-200.md#iteration-169),
@@ -2231,6 +2357,10 @@ broader format profiles and end-to-end acceptance are separate open work.
   connection reconnect remain open. General reconnect is still unsupported in Stage 3.
 - [ ] Actual remote output is audible and microphone recording usable, including
   stop/restart, controller/transport loss and no stale audio after reset.
+  Named Windows Server 2022 PCM/Opus real-microphone start/stop,
+  detach/reattach and remote recording pass in
+  [Iteration 546](docs/ITERATION_546.md); audible remote output and
+  controller/transport loss remain open.
 - [ ] Measure the bounded <150 ms LAN queue target with active real sources.
 - [ ] Verify native pool/codec/total RSS and CPU budgets, failure injection,
   lost-transport cleanup, Windows-server and Linux/platform behavior, sanitizer/
@@ -2378,8 +2508,16 @@ remain explicit under quota/disk-full and the final V1 qualification.
   [Contract](docs/CLIPBOARD_INGRESS.md), [initial evidence](docs/history/iterations/201-250.md#iteration-225),
   [quota/fragment evidence](docs/history/iterations/201-250.md#iteration-229).
 - [~] IN PROGRESS — Explicit text directions/item caps pass native, Node, server
-  and Edge fixtures, including full 16 MiB composition. Actual remote direction /
-  quota, other required formats and total-resource acceptance remain open.
+  and Edge fixtures, including full 16 MiB composition.
+  [Iteration 526](docs/ITERATION_526.md) closes **CLIP-01** for the named live
+  clipboard matrix: fresh Windows 10 linked-worker <-> owned remote Win32
+  clipboard fixture verifies bidirectional text/HTML/CF_DIBV5, two producer
+  changes per format, stale-revision refusal, permission/lease boundaries,
+  exact text quota and over-quota HTML/image refusals, revoke clearing local
+  and remote formats, secret-free logs and empty runtime; current clipboard
+  unit suites pass 127/127; retained named XRDP/Tk text and Edge OS/RDP profiles
+  remain recorded. Total-resource budgets, arbitrary third-party
+  applications/servers, XRDP HTML/image and OS file clipboard remain open.
 - [x] HTML clipboard — Opt-in negotiated HTML with bounded CF_HTML/inner-item
   codecs, shared HTML/Unicode native ownership, private IPC, public session/control
   transport and explicit reference ClipboardItem actions/conversion. Named
@@ -2496,9 +2634,54 @@ remain explicit under quota/disk-full and the final V1 qualification.
   recovery now passes on Windows/Linux workers with Node alive.
   Concurrent Astra/RED OS sessions also preserve the sibling's actual drive
   readback through crash, joined cleanup and real RDP replacement.
+  [Iteration 529](docs/ITERATION_529.md) closes **FILE-03** for the named live
+  Windows 10 remote-app managed-drive profile: exact Unicode binary CRUD,
+  rename/replace verified through host HTTP/native download, delete, read-only
+  refusals with intact seed, traversal/hardlink/junction/device-name refusal;
+  retained Astra/RED OS two-server isolation and native stale-handle/link
+  evidence remain recorded. [Iteration 538](docs/ITERATION_538.md) closes
+  **FILE-04** for the named Astra Linux 1.7.5 / RED OS 7.3 XRDP PCM live load
+  profiles with active desktop capture, pointer input, control pings and a
+  16 MiB verified redirected-drive transfer; wider server/application,
+  keyboard/IME, lossy-network and soak profiles remain open.
   [Two-server isolation scope](docs/FILES.md#two-server-session-isolation).
   [Interoperability checkpoint](docs/FILES.md#actual-xrdp-interoperability-checkpoint),
   [explicit compatibility policy](docs/FILES.md#xrdp-legacy-delete-policy).
+- [x] DONE for the named Windows/Linux profiles — Policy-gated RDPDR
+  host-drive / flash-volume redirection (mstsc-style, no host USB driver). [Iteration 550](docs/ITERATION_550.md) adds trusted
+  `hostDrives.allow` alias bindings (`{ name, path, readOnly? }`), alias-only
+  session `source: { kind: 'host-drive' }` selection, `hostDriveNames` policy,
+  private CONFIGURE schema 24, a native handle-relative reparse-refusing host
+  share backend with monotonic read-only enforcement, bounded metadata and
+  worker preflight before CONFIGURE ack. Focused unit/native tests and the live
+  Windows Server 2022 trusted-directory profile pass remote
+  read/create/rename/directory/delete CRUD, host-side visibility, read-only
+  Win32 error 5 refusal, missing-path refusal before certificate prompt,
+  path/secret non-disclosure and empty runtime cleanup.
+  [Iteration 551](docs/ITERATION_551.md) extends the live evidence to an actual
+  physical JetFlash Transcend 32GB USB flash drive (NTFS removable volume root
+  `F:\`) with remote root listing, exact seed read, create/write/rename/
+  directory/delete CRUD visible on the flash, read-only policy refusing create/
+  write/open-write/delete with Win32 error 5, no path/secret leak, zero flash
+  leftovers and a saved lab VM. [Iteration 552](docs/ITERATION_552.md) closes
+  Linux/GCC 8.3 compilation (`57/57` linked CTest, host-drive cases `3/40`) and
+  live Astra Linux 1.7.5 framed-pipe host-drive CRUD/read-only verification
+  against Windows Server 2022. [Iteration 553](docs/ITERATION_553.md) closes
+  active physical removal/reinsertion: transient volume loss now returns
+  retryable I/O without retiring RDPDR or dropping the session; same-volume
+  reinsertion safely reopens the trusted root only after identity match and
+  resumes list/read/write in the active session (fresh session also passes).
+  Raw URBDRC DEVICE-03 hardware remains separate. The host-drive branch is
+  extracted cleanly from `master` without the unmerged USB/URBDRC commits;
+  [Iteration 554](docs/ITERATION_554.md) applies external audit hardening
+  (schema-2 `hostDrives` gating, validation parity, pagination/cache/identity,
+  rollback, non-terminal metadata errors, handle-based volume and preserve-time
+  semantics) with updated native/wire/unit regressions. [Iteration
+  555](docs/ITERATION_555.md) closes the remaining test-code UB, full-cache
+  two-phase refresh, rollback-failure visibility and timestamp-restore failure
+  reporting findings.
+  [Protocol schema 24](PROTOCOL.md#host-drive-redirection-development-driver-free-rdpdr),
+  [session API](docs/SESSION_API.md#host-drive-selection-development-driver-free-rdpdr).
 - [x] `thinclientDrives` alias mapped to sandbox drive descriptors.
   Runtime expansion and shared validation are implemented and pass synthetic
   IPC / actual-worker strict-TLS tests. Final 0.6.0 Windows application and
@@ -2526,9 +2709,23 @@ remain explicit under quota/disk-full and the final V1 qualification.
   remains unimplemented and is not supplied by HTTP/RDPDR. Focused refusal
   checks pass **2/2**, full Windows `pnpm check` **1280 / 73 skips / 1353 total**,
   and the Linux HTTP/file/runtime/capability subset **90 / 4 skips / 94 total**.
-  This checks the explicit deferred-flag alternative, not file clipboard itself.
+  [Iteration 514](docs/ITERATION_514.md) revalidates the explicit deferral with
+  17 passing focused tests (22 total, 5 unrelated skips) covering capability,
+  policy and pre-start refusal. This checks the explicit deferred-flag
+  alternative, not file clipboard itself.
   [Scope and future acceptance](docs/FILES.md#file-clipboard-is-deferred).
 - [ ] Quota/disk-full handling.
+  [Iteration 523](docs/ITERATION_523.md) closes **FILE-01** quota boundaries
+  for the named local and linked profiles (per-file/per-session below/at/above
+  limits, concurrent uploads, replacement, cancellation, quota return after
+  success/refusal/worker termination; Windows and Linux GCC 8.3 linked
+  `rdpdr-device-tests`, native quota and safe-root suites).
+  [Iteration 524](docs/ITERATION_524.md) closes **FILE-02** for the named
+  local/OS profiles with current short-write/ENOSPC controls, bounded tmpfs
+  HTTP/native 507 refunds, commit/share refusal, retirement/recovery cleanup
+  and retained Windows NTFS VHD/MSI plus installed Astra/RED OS acceptance.
+  The broader resource/soak portions of this item remain open; FILE-04
+  fairness is closed for the named live load profiles in Iteration 538.
   Saved opt-in Linux HTTP/native tmpfs tests pass through framed IPC and RWS1:
   twelve real ENOSPC failures return 507, join abort, refund space/quota and
   allow fresh upload/download. Unsafe roots refuse before allocation; ordinary
@@ -2614,6 +2811,25 @@ remain explicit under quota/disk-full and the final V1 qualification.
   [Versioned public acceptance and exact identities](docs/RELEASE_0_7_0.md#public-delivery).
   [Development contract](PROTOCOL.md#host-device-inventory-grammar-in-development).
 - [~] IN PROGRESS — Host printer allowlist and RDPDR printer mapping.
+  [Iteration 543](docs/ITERATION_543.md) closes **PRINT-03**, **PRINT-04** and
+  **PRINT-05** for the named CUPS/Winspool live and local profiles (Astra/RED
+  OS raw CUPS virtual queues and Windows 10 generic text driver file-backed
+  queue; exact fixed-document capture, failure propagation, cancellation,
+  timeout, worker/helper crash ownership and sibling survival). PRINT-07 was
+  closed for the named Windows 10 and Windows Server 2022 generic-driver
+  browser-spool profiles in [Iteration 547](docs/ITERATION_547.md); PRINT-06
+  physical/vendor printers and wider server SKUs remain open, so this Stage 8
+  item remains in progress.
+  [Iteration 525](docs/ITERATION_525.md) closes **PRINT-01** policy and peer
+  binding for the named local/linked profiles (default-deny admission,
+  allowlist/selection bounds, invalid/stale lease/scope refusal, verified TLS
+  peer binding before cache setup, bounded cache/resource snapshots and
+  content-free public diagnostics; 59/59 unit, 17 linked integration passes
+  with 12 RWS1-only Windows skips, and Windows/Linux printer CTest targets
+  pass). Actual remote print jobs, OS spooling and driver/device gates
+  (PRINT-02 through PRINT-09) remain open at that checkpoint; [Iteration
+  536](docs/ITERATION_536.md) later closes PRINT-02/08/09 for the named
+  profiles while PRINT-03..07 remain open.
   `feature/host-printer-redirection` adds immutable deployment queue/driver
   bindings and bounded alias-only selection, with default-deny config admission.
   This policy groundwork opens no printer and enables no native capability.
@@ -2841,14 +3057,53 @@ remain explicit under quota/disk-full and the final V1 qualification.
   [policy controls](tests/unit/host-printers.test.mjs),
   [selection wire controls](tests/unit/host-printer-wire.test.mjs).
 - [~] Virtual spool printer backend and download event/API.
+  [Iteration 547](docs/ITERATION_547.md) closes **PRINT-07** for the named
+  Windows 10 and Windows Server 2022 `Generic / Text Only` browser-spool
+  profiles with byte-identical 69-byte downloaded reference output and no host
+  queue/helper; **PRINT-06** physical/vendor printing and wider server SKUs
+  remain open.
+  [Iteration 543](docs/ITERATION_543.md) also closes **PRINT-03**, **PRINT-04**
+  and **PRINT-05** for the named live virtual-queue/host-spool and local crash
+  ownership profiles; **PRINT-06** physical remains open.
+  [Iteration 536](docs/ITERATION_536.md) closes **PRINT-09** for the named
+  local/live Windows 10 browser-spool profile: native quota, shared-sandbox,
+  full-control-queue and actual tmpfs `ENOSPC` cases pass (360 assertions /
+  11 cases; hidden disk-full 57 / 1; Windows CTest 36/36 foundation and 56/56
+  linked; GCC 8.3 linked CTest 57/57), Node integration 7/7 covers missing
+  seams, older-worker capability refusal, slow control backpressure and stale
+  locators, and nine live scenarios verify per-job/session/shared quotas,
+  paused control, worker hard-kill during an active draft and after a closed
+  157,670-byte job, strict certificate refusal and the older linked worker
+  lacking `browserSpool`, with no host-print fallback and only the foreign
+  runtime sentinel preserved. CUPS/Winspool/platform matrices and PRINT-03..07
+  remain open.
+  [Iteration 528](docs/ITERATION_528.md) closes **PRINT-08** for the named
+  local/live Windows 10 browser-spool profile: a 24-page 157,638-byte PDF job
+  produced one ready event, control reattach, one listed job, byte-identical
+  repeat downloads, concurrent 429 `FILE_BUSY`, mid-stream abort recovery,
+  other session/principal/HEAD/range/post-close refusal, ordinary file-route
+  isolation and empty runtime; native `browser-spool-tests` cover
+  unfinished-job cancellation and private-draft separation.
+  [Iteration 527](docs/ITERATION_527.md) closes **PRINT-02** for the named
+  linked/live RDP printer protocol scope: live Windows 10 RDPDR redirected
+  default printer on `TS001` with `Microsoft Print To PDF` completed a real
+  remote print job (54,802-byte PDF, single ready notice, one job,
+  byte-identical repeat download, empty runtime); linked native
+  `printer-rdpdr-device-tests` (838 assertions / 19 cases on MSVC and GCC 8.3),
+  `browser-spool-tests` (118 / 7) and browser-spool integration 4/4 cover
+  bounds, malformed refusal and exact completion/error status. PRINT-03..09
+  (OS spool/driver matrices, cancellation/crash ownership, physical devices,
+  download edge ownership limits/recovery) remain open.
   [Iteration 462](docs/ITERATION_462.md) adds opt-in private staging, a
   dedicated prepare command, control notification, authenticated listing and
   streaming download on `feature/browser-spool-printer`. The printer resource
   reply queue correction is in `6f7ec3e`. Full Windows `pnpm test` records
   1348 passes / one transient Edge navigation timeout / 269 skips, with the
   unchanged focused repeat passing 2/2; native foundation CTest passes 32/32
-  and linked CTest 50/50. Live generic-driver and recovery
-  gates remain open in [PRINT-07 through PRINT-09](docs/V1_ACCEPTANCE_MATRIX.md#printer-redirection-and-spool-api).
+  and linked CTest 50/50. Live generic-driver and recovery gates remained
+  open at that iteration; Iterations 536 and 547 later close PRINT-09 and
+  PRINT-07, while PRINT-06 and wider platform matrices remain open in
+  [PRINT-06 through PRINT-09](docs/V1_ACCEPTANCE_MATRIX.md#printer-redirection-and-spool-api).
 - [ ] Smartcard reader enumeration and redirection.
 - [ ] Smartcard PIN prompt path and redaction.
 - [~] Serial allowlist + RDPDR mapping.
@@ -2981,36 +3236,65 @@ remain explicit under quota/disk-full and the final V1 qualification.
   verified in their own named scope, including the Windows JPEG/form smoke above.
   [Contract](docs/RDP_PERFORMANCE_SETTINGS.md), [evidence](docs/history/iterations/301-350.md#iteration-321).
 
-- [ ] RDP Gateway with same/separate credentials.
-- [~] IN PROGRESS - Explicit HTTP CONNECT and SOCKS5 proxy routes with
-  optional authentication, IPv6 endpoints/targets and strict RDP certificate
-  checks pass linked Windows tests, GCC 8.3 Linux builds, live XRDP frames on
-  Astra Linux 1.7.4 and RED OS 7.3, and live headless Edge JPEG/H.264 browser
-  rendering through both authenticated routes on both VMs. Independently
-  deployed proxy profiles and exact platform releases remain open under
-  CON-03.
+- [x] DONE for local configuration/secret handling (CON-01) — RDP Gateway
+  same-credentials, separate-username/password and access-token modes validate
+  in the typed config, CONFIGURE schema 21, native decoder and private IPC;
+  capability gating, gateway/proxy exclusivity, enabled-gateway reconnect and
+  printer-cache/spool refusals pass. Fake/linked loopback tests cover private
+  secret transport, strict untrusted-gateway certificate refusal, timeout,
+  cancellation and joined cleanup with no argv/environment/log/error/metric
+  disclosure. [Contract](docs/CONNECTION_CORE.md), [evidence](docs/ITERATION_511.md).
+- [x] DONE for the named live Windows Server 2022 RD Gateway HTTP profile -
+  RDP Gateway connection (CON-02): [Iteration 545](docs/ITERATION_545.md)
+  connects through a real Windows Server 2022 Standard Evaluation
+  (`10.0.20348`) `RDS-Gateway` role over HTTP/NTLM from an Astra Linux 1.7.5
+  Linux-linked worker with same-credentials and separate gateway credentials,
+  verifies nonblank 1024 x 768 Windows Server desktop frames and exact
+  target-certificate prompts, confirms gateway-auth and target-auth
+  `RDP_AUTHENTICATION_FAILED` (both bad-password 4625 events), stalled-target
+  `RDP_CONNECT_TIMEOUT` (5.2 s), cancellation at certificate prompt and during
+  connect, and joined cleanup with zero workers/runtime entries/manager state.
+  RPC transport, PAA access-token and wider Windows Server/domain profiles
+  remain open.
+- [x] DONE - Explicit HTTP CONNECT and SOCKS5 proxy routes with optional
+  authentication, IPv6 endpoints/targets and strict RDP certificate checks pass
+  linked Windows tests, GCC 8.3 Linux builds, live XRDP frames on Astra Linux
+  1.7.4 and RED OS 7.3, and live headless Edge JPEG/H.264 browser rendering
+  through both authenticated routes on those VMs. Iteration 514 adds real
+  independent product deployment on RED OS 7.3: Squid 6.14 HTTP CONNECT and
+  Dante 1.4.4 SOCKS5 accepted authenticated connections with verified XRDP
+  certificates and JPEG frames from both Linux-linked GCC 8.3.0 and Windows
+  bundled workers, rejected wrong proxy authentication without direct fallback,
+  timed out cleanly for both schemes on the Linux worker, kept proxy/RDP
+  secrets out of argv/environment/logs/outcomes, and joined empty runtimes
+  ([Iteration 514](docs/ITERATION_514.md)). Other proxy products, versions and
+  platform combinations remain outside the named claim.
 - [~] IPv4/IPv6 preference/force options — Typed API/private/native mapping,
   Windows loopback IPv4/IPv6 transport and named actual IPv4 Windows RDP cases
   pass the backend slice above; manual controls pass their named gate.
   The named localhost dual-family case passes; linked Linux, broader DNS
   preference/fallback history and actual IPv6 RDP/server profiles remain open.
-- [~] IN PROGRESS - Timeout settings, Node worker-replacement reconnect policy (bounded attempts/delay, certificate recheck, lease invalidation, joined cleanup), manager idle-session close and per-session FreeRDP diagnostic logging with native redaction are implemented with live XRDP checks on Astra Linux 1.7.4/1.7.5 and RED OS 7.3; FreeRDP auto-reconnect cookie handling, live authentication-refusal evidence and wider server profiles remain open. Owned-XRDP held-input release passes on exact Astra 1.7.5 and RED OS 7.3. [Iteration 499](docs/ITERATION_499.md), [Iteration 500](docs/ITERATION_500.md), [Iteration 501](docs/ITERATION_501.md), [Iteration 502](docs/ITERATION_502.md).
-- [~] IN PROGRESS — Opt-in single-primary DisplayControl at 100% scale satisfies ADR-011 and works through native/private IPC, public control leases and actual XRDP browser H.264/JPEG resize/restoration. The named private native Windows RDP resize and public Edge H.264/JPEG browser resize/restoration also pass; broader Windows-server settings, DVC resource audit and soak acceptance remain open. [XRDP evidence](docs/history/iterations/001-050.md#iteration-019), [Windows private-worker evidence](docs/history/iterations/301-350.md#iteration-350), [Windows H.264 browser evidence](docs/history/iterations/351-400.md#iteration-352), [Windows JPEG browser evidence](docs/history/iterations/351-400.md#iteration-353).
+- [~] IN PROGRESS - Timeout settings, Node worker-replacement reconnect policy (bounded attempts/delay, certificate recheck, lease invalidation, joined cleanup), manager idle-session close and per-session FreeRDP diagnostic logging with native redaction are implemented with live XRDP checks on Astra Linux 1.7.4/1.7.5 and RED OS 7.3; FreeRDP auto-reconnect cookie handling and wider server profiles remain open. Owned-XRDP held-input release passes on exact Astra 1.7.5 and RED OS 7.3. Live authentication-refusal evidence now passes on Windows 10 with nonblank desktop frames (correct login desktop, wrong password `RDP_AUTHENTICATION_FAILED`, sibling session alive before/after; [Iteration 513](docs/ITERATION_513.md); Iteration 512's 12,915-byte frames were the blank initial framebuffer). [Iteration 499](docs/ITERATION_499.md), [Iteration 500](docs/ITERATION_500.md), [Iteration 501](docs/ITERATION_501.md), [Iteration 502](docs/ITERATION_502.md), [Iteration 512](docs/ITERATION_512.md).
+- [~] IN PROGRESS — Opt-in single-primary DisplayControl at 100% scale satisfies ADR-011 and works through native/private IPC, public control leases and actual XRDP browser H.264/JPEG resize/restoration. The named private native Windows RDP resize and public Edge H.264/JPEG browser resize/restoration also pass; broader Windows-server settings, DVC resource audit and soak acceptance remain open. [Iteration 515](docs/ITERATION_515.md) adds repeated six-cycle resize/restore with live scroll/pointer input and bounded queue/RSS measurements on RED OS 7.3 XRDP, Astra Linux 1.7.5 XRDP and Windows 10, closing GFX-03 for those named live targets. [XRDP evidence](docs/history/iterations/001-050.md#iteration-019), [Windows private-worker evidence](docs/history/iterations/301-350.md#iteration-350), [Windows H.264 browser evidence](docs/history/iterations/351-400.md#iteration-352), [Windows JPEG browser evidence](docs/history/iterations/351-400.md#iteration-353).
 - OUT OF CURRENT SCOPE — Multimonitor policy: explicitly excluded by the user, ADR-011; not an unimplemented release requirement.
-- [~] IN PROGRESS — Selected quality profiles and six explicit appearance
+- [~] IN PROGRESS - Selected quality profiles and six explicit appearance
   booleans now map through capability-gated schema 11 to checked public FreeRDP
   settings. New Windows SDK/worker and Linux portable source builds, synthetic
   compatibility/wire cases and four actual Windows RDP configuration smokes pass;
-  full Node regression passes. Server visual/policy behavior, Linux linked/
-  wider profiles and broader browser-to-RDP appearance acceptance remain open;
-  the manual controls and named Windows JPEG/form chain pass their separate
-  gates above.
+  full Node regression passes. [Iteration 530](docs/ITERATION_530.md) closes
+  **CON-06** for the exposed settings/refusal matrix and named live categories
+  (Windows 10 superset session plus 24 pre-prompt refusal cases and 51 focused
+  unit checks), while server visual/policy behavior, Linux linked/wider profiles
+  and broader browser-to-RDP appearance acceptance remain outside that named
+  claim; the manual controls and named Windows JPEG/form chain pass their
+  separate gates above.
   [Contract](docs/RDP_PERFORMANCE_SETTINGS.md), [evidence](docs/history/iterations/301-350.md#iteration-321).
 - OUT OF CURRENT SCOPE — Additional RDP smart sizing/scales/orientation profiles: existing orientation 0 and scale 100% are sufficient under ADR-011. Browser CSS sizing/coordinate mapping remains supported independently.
 - [ ] RemoteApp/RAIL capability and launch parameters.
 - [ ] Custom VC/DVC admin allowlists.
-- [ ] Restricted admin/pass-the-hash privileged policy path.
+- [x] DONE for local policy/wire/native IPC and live Windows 10 verification - Restricted-admin/pass-the-hash target authentication: `auth.mode: 'restricted-admin'` with `auth.password` or 32-hex `auth.passwordHash` requires explicit host `restrictedAdmin: true` policy; Gateway, proxy, TLS-only security and manager reconnect are refused. CONFIGURE schema 22, SECRET payload validation, HELLO bit 536870912 and native FreeRDP RestrictedAdmin/ConsoleSession/NLA/PasswordHash mapping with log redaction and secret wiping pass config/native/linked loopback tests. Windows and Linux-linked GCC 8.3.0 workers pass live Windows 10 restricted-admin password and NT-hash logons (domain administrator on Samba AD `LAB.TEST` and local administrator, explicit NLA and uppercase hashes) with stable nonblank desktop JPEG frames; wrong passwords/hashes end `RDP_AUTHENTICATION_FAILED`. The target requires `DisableRestrictedAdmin=0`; a non-admin domain account reaches the Windows account-restriction screen and server logoff, not a desktop. Wider Windows Server/domain OS profiles remain open. Linux installed workers set non-secret `OPENSSL_MODULES` when `<prefix>/lib/ossl-modules/legacy.so` exists. [Contract](docs/CONNECTION_CORE.md), [evidence](docs/ITERATION_513.md).
 - [x] DONE for capability-gated local/native and live-server evidence - Per-session FreeRDP log level/filter with secret redaction: validated config and protocol schema 20 mapping, native WLog callback appender with bounded native redaction, fake/linked worker forwarding and live Astra Linux 1.7.5 / RED OS 7.3 XRDP checks. Redaction is bounded best-effort (exact credentials plus key patterns), not a general free-text secret classifier; broader server profiles stay under CON-06. [Contract](docs/CONNECTION_CORE.md#freerdp-diagnostic-logging), [evidence](docs/ITERATION_502.md).
+- [x] DONE for policy-gated additive transport - SSH jump route (`ssh.host/port/username`) through one explicit host-policy allowlisted OpenSSH jump host, with host-owned key and strict known_hosts files, Node-managed single-use authenticated loopback tunnel (per-session 256-bit token delivered through private worker IPC; foreign/unauthenticated/malformed clients rejected before OpenSSH spawn or target contact), preserved target endpoint/certificate/server-name validation, worker lifecycle cleanup and manager reconnect; verifies linked Windows worker over synthetic TLS fixture and live RED OS jump host to XRDP with bad-host-key fail-closed and no credential disclosure. One jump host/key auth only; proxy/gateway chaining, restricted-admin, multi-hop and agent/password auth remain open. [Contract](docs/SSH_JUMP.md), [ADR-013](docs/adr/ADR-013-ssh-jump-transport.md), [evidence](docs/ITERATION_516.md), [ownership fix](docs/ITERATION_533.md).
 
 **Gate:** config schema → FreeRDP settings mapping has unit coverage and at least one integration test per major category.
 
@@ -3021,36 +3305,45 @@ tracked in [V1_ACCEPTANCE_MATRIX.md](docs/V1_ACCEPTANCE_MATRIX.md). Local code,
 unit and linked-worker work may proceed without a VM or physical printer; live
 and device cases remain open until actually run.
 
-- [~] IN PROGRESS - Scoped v0.8.0 release preparation. Candidate scope,
-  excluded printer/host-port features and required gates are tracked in
-  [RELEASE_0_8_0.md](docs/RELEASE_0_8_0.md). Explicit standalone upgrade
-  predecessor v0.7.0 and failing-before/passing-after release-version controls
-  pass; all ten manifests, CMake and both standalone locks are aligned at 0.8.0
-  with no tag/publication. Locks bind exact locally built 0.8.0 npm/runtime
-  archives from clean source `e3dc8df` (not public). Scope freeze and
-  CON-03/CON-05 limitation decisions are recorded in
-  [Iteration 505](docs/ITERATION_505.md); local archive/lock verification,
-  Windows linked/foundation CTest, GCC 8.3 CTest and one full `pnpm check` pass
-  are recorded in [Iteration 506](docs/ITERATION_506.md); [Iteration 507](docs/ITERATION_507.md)
-  closes the Windows full check (1397/293/0/0), eight exact-archive consumers,
-  Windows SBOM/known-secret audit and local Windows standalone MSI/ZIP plus
-  portable/payload checks. [Iteration 508](docs/ITERATION_508.md) builds the
-  Linux 0.8.0 DEB/RPM/portable/source candidates, passes their package tests,
-  and passes actual installed 0.7.0-to-0.8.0 upgrades on exact Astra Linux 1.7.5
-  and RED OS 7.3 from the immutable public v0.7.0 seed. [Iteration 509](docs/ITERATION_509.md)
-  closes the full Linux `pnpm check` (1402/312/0/0), MSI policy extraction
-  2/2, Linux SBOM/runtime-image SBOM and known-secret audits, and exact RED OS
-  7.3 native GCC 11.4.1 linked CTest 57/57, with test-only cross-platform
-  fixes in `c06a589`. [Iteration 510](docs/ITERATION_510.md) closes hosted
-  Windows Server 2025/Ubuntu 24.04 standalone candidate acceptance and hosted
-  source CI after retained failed candidate attempts and narrow CI harness
-  fixes. Stable 0.8.0 tag/publication and final public delivery remain open;
-  wider V1 profiles remain explicitly documented limitations.
-  Candidate `release/0.8.0` was created from baseline `9d6a003`; inherited
-  shared-history Stage 8 paths are documented as experimental/private and
-  outside accepted 0.8.0 claims.
+- [~] IN PROGRESS - Scoped v0.9.0 capability release preparation on
+  `release/0.9.0` from `master` `9b0d2d1`. Frozen scope, named claims,
+  limitations and open V1 gates are in [RELEASE_0_9_0.md](docs/RELEASE_0_9_0.md);
+  the explicit v0.8.0 standalone predecessor seed/manifest controls and scope
+  baseline are in [Iteration 556](docs/ITERATION_556.md). Ten manifests and
+  CMake/native project are aligned at 0.9.0, both standalone locks are bound to
+  exact local archives from clean `811d616`, and Windows bundled CTest 56/56,
+  GCC 8.3 CTest 57/57 and foundation CTest 36/36 pass
+  ([Iteration 557](docs/ITERATION_557.md)). [Iteration
+  558](docs/ITERATION_558.md) closes local prepublication verification: full
+  versioned `pnpm check` 1437 passed / 303 skipped / 0 failed / 0 cancelled
+  (1740 total), four exact-archive Windows consumers, SBOM/known-secret audits,
+  ten npm publish dry-runs, and Windows standalone payload/MSI/ZIP candidates
+  with supervisor 10/10 and portable 1/1 tests. Public delivery (GitHub Releases
+  and npmjs) remains the separate next step; public 0.8.0 artifacts/tags stay
+  immutable and raw USB/URBDRC stays on its unmerged separate branch with
+  DEVICE-03 open.
+
+- [x] DONE - Scoped v0.8.0 capability release. Published in ten exact npm
+  packages, five GitHub Releases and final standalone distributions; public
+  repository/main/tag identities, registry provenance and seven final standalone
+  files are verified. Hosted final standalone run `51800413447` passes Windows
+  Server 2025/Ubuntu 24.04 builds, installed 0.7.0-to-0.8.0 upgrades,
+  publication and post-publication Windows MSI LocalService/loopback-RDP/bounded
+  NTFS qualification. Eight fresh registry-only consumers and final public
+  DEB/RPM Astra Linux 1.7.5/RED OS 7.3 0.7.0-to-0.8.0 upgrades pass on final
+  public bytes; prepublication exact-archive consumers, SBOM/secret/MSI-policy
+  audits and native/compiler CTest remain separately recorded source/build
+  evidence. Scope, explicit CON-03/CON-05 release limitations, excluded
+  host printer/serial/parallel Stage 8 paths and required gates are recorded in
+  [RELEASE_0_8_0.md](docs/RELEASE_0_8_0.md#public-delivery),
   [Iteration 503](docs/ITERATION_503.md), [Iteration 504](docs/ITERATION_504.md),
-  [Iteration 505](docs/ITERATION_505.md).
+  [Iteration 505](docs/ITERATION_505.md),
+  [Iteration 506](docs/ITERATION_506.md),
+  [Iteration 507](docs/ITERATION_507.md),
+  [Iteration 508](docs/ITERATION_508.md),
+  [Iteration 509](docs/ITERATION_509.md) and
+  [Iteration 510](docs/ITERATION_510.md). Wider V1 profiles and physical
+  redirection/device gates remain explicitly open and are not claimed.
 
 - [x] DONE for capability-gated local Windows resource batching — New Debug
   HELLO/CLI support selects a bounded shared Node owner; legacy workers retain
@@ -3274,7 +3567,7 @@ and device cases remain open until actually run.
   executed or accepted as supported. Stage 8/device/hotplug/isolation gates
   remain open. [Reference](docs/CONTAINER_DEVICE_MAPPINGS.md),
   [verification](docs/history/iterations/251-300.md#iteration-290); `63b980e`.
-- [ ] seccomp/AppArmor recommendation and tested baseline profile if feasible.
+- [x] DONE for tested Docker default seccomp and documented recommendation - [Iteration 520](docs/ITERATION_520.md) measured the documented restricted runtime image at UID 1000, read-only root, CapDrop ALL/CapEff 0, NoNewPrivs 1 and Seccomp mode 2 with a bounded noexec runtime tmpfs; AppArmor/SELinux enforcement was unavailable on the WSL2 Docker kernel, so a host-supported AppArmor/SELinux profile remains a deployment recommendation rather than a claimed tested profile.
 - [~] Resource watchdogs and cleanup on abnormal exit — Optional trusted-host
   sampled worker RSS policy now fails an owned child on an observed cap breach
   or unavailable/deadline sample, stops polling and joins query/native/runtime
@@ -3347,8 +3640,14 @@ and device cases remain open until actually run.
   earlier capacity spike's root cause or prove hard OS close, Linux, connected
   fault, total-session or soak bounds. [Evidence](docs/history/iterations/301-350.md#iteration-329).
 - [ ] 5–10% packet-loss/latency backpressure test.
-- [ ] 30+ concurrent idle session soak (environment permitting).
-- [ ] 4+ simultaneous active media session soak.
+- [x] 30+ concurrent idle session soak (environment permitting).
+- [x] 4+ simultaneous active media session soak.
+  [Iteration 544](docs/ITERATION_544.md) closes SYS-02 for the named live
+  Astra Linux 1.7.5 / RED OS 7.3 XRDP profile: 30 idle + 4 active media
+  sessions with real linked workers over 60.115 s, per-principal/global limits,
+  startup/connect failure and sibling survival, replacement and complete
+  cleanup; temporary guest accounts/processes were removed. [Iteration 539](docs/ITERATION_539.md)
+  retains the earlier local synthetic manager soak history.
 - [x] DONE for current API/release artifacts — Credential diagnostic snapshots pass for malformed/oversized
   requests, credentials in URL/header/body, backend failure and metric privacy.
   Completed-record redaction now covers child/setBindings and implicit Error

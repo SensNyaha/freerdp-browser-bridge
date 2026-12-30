@@ -357,6 +357,12 @@ TEST_CASE("class limits and exact payload lengths") {
   REQUIRE_THROWS_AS(encode({Kind::hello, 1, std::vector<std::uint8_t>(7)}), ProtocolError);
   REQUIRE_THROWS_AS(encode({Kind::heartbeat, 1, {0}}), ProtocolError);
 }
+TEST_CASE("media dirty notifications are uncorrelated fixed revision records") {
+  REQUIRE_NOTHROW(encode({Kind::media_dirty, 0, std::vector<std::uint8_t>(8)}));
+  REQUIRE_THROWS_AS(encode({Kind::media_dirty, 1, std::vector<std::uint8_t>(8)}), ProtocolError);
+  REQUIRE_THROWS_AS(encode({Kind::media_dirty, 0, std::vector<std::uint8_t>(7)}), ProtocolError);
+  REQUIRE_THROWS_AS(encode({Kind::media_dirty, 0, std::vector<std::uint8_t>(9)}), ProtocolError);
+}
 TEST_CASE("printer cache prepare and drain controls have fixed payloads and nonzero correlations") {
   for (const auto &[kind, size] : {std::pair{Kind::printer_cache_prepare, std::size_t{8}},
                                    {Kind::printer_cache_prepare_result, 16},

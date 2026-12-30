@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { validRdpProxyHost } from '@freerdp-bridge/protocol';
+import { hostDriveDescriptors } from '@freerdp-bridge/protocol';
 import { selectManagedDrives } from './drive-selection.js';
 import { hostPortsSelection } from './host-ports.js';
 import type { CursorState } from '@freerdp-bridge/protocol';
@@ -22,7 +23,14 @@ import {
   type NativePrintJob,
   type HostPrinterCacheBinding,
 } from './session-manager.js';
-import type { SessionCreate } from '@freerdp-bridge/config';
+import {
+  resolveGatewayRoute,
+  resolveRestrictedAdminCredential,
+  resolveSshJumpRoute,
+  validateSessionConfig,
+  type SessionConfigPolicy,
+  type SessionCreate,
+} from '@freerdp-bridge/config';
 import type { SessionAudioEvent } from './session-audio.js';
 import {
   resolveManagedFilesPolicy,
@@ -198,6 +206,11 @@ export class NativeSessionWorker implements SessionWorker {
         }) => void;
       }
     | undefined;
+  private hostDrivesBinding:
+    | {
+        drives: readonly import('@freerdp-bridge/protocol').HostDriveDescriptor[];
+      }
+    | undefined;
   private hostPrinterCacheSession: BoundPrinterCacheSession | undefined;
   private hostPrinterPeerListener:
     | ((peer: VerifiedRdpPeer) => void)
@@ -208,6 +221,9 @@ export class NativeSessionWorker implements SessionWorker {
   }
   get certificateValidity(): boolean {
     return this.worker.build?.capabilities.certificateValidity === true;
+  }
+  get mediaDirtyNotify(): boolean {
+    return this.worker.build?.capabilities.mediaDirtyNotify === true;
   }
   constructor(
     options: WorkerOptions,
@@ -272,6 +288,9 @@ export class NativeSessionWorker implements SessionWorker {
     });
     this.worker.on('cursor', (cursor: CursorState) => {
       if (!this.closing) this.events.emit('cursor', cursor);
+    });
+    this.worker.on('media-dirty', (revision: bigint) => {
+      if (!this.closing) this.events.emit('media-dirty', revision);
     });
     this.worker.on('display', (display: DisplayState) => {
       if (!this.closing) this.events.emit('display', display);
@@ -369,25 +388,78 @@ export class NativeSessionWorker implements SessionWorker {
     if (binding.activity)
       this.worker.once('host-port-activity', binding.activity);
   }
-  start(config: SessionCreate, signal: AbortSignal): Promise<void> {
+  bindHostDrives(binding: {
+    drives: readonly import('@freerdp-bridge/protocol').HostDriveDescriptor[];
+  }): void {
+    if (
+      this.startup ||
+      this.closing ||
+      this.hostDrivesBinding ||
+      !binding ||
+      !Object.isFrozen(binding) ||
+      !Array.isArray(binding.drives) ||
+      !binding.drives.length ||
+      !Object.isFrozen(binding.drives)
+    )
+      throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+    try {
+      const drives = hostDriveDescriptors(binding.drives);
+      Object.freeze(drives);
+      this.hostDrivesBinding = Object.freeze({ drives });
+    } catch {
+      throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+    }
+  }
+  start(
+    config: SessionCreate,
+    signal: AbortSignal,
+    policy?: SessionConfigPolicy,
+  ): Promise<void> {
     if (this.startup || this.closing)
       return Promise.reject(new SessionError('WORKER_START_FAILED'));
-    this.startup = this.startInternal(config, signal);
+    this.startup = this.startInternal(config, signal, policy);
     return this.startup;
   }
   private async startInternal(
     config: SessionCreate,
     signal: AbortSignal,
+    policy?: SessionConfigPolicy,
   ): Promise<void> {
     const abort = () => this.worker.terminate();
     try {
       if (signal.aborted) throw new SessionError('WORKER_START_FAILED');
+      let gatewayRoute;
+      try {
+        gatewayRoute = resolveGatewayRoute(config);
+      } catch {
+        throw new SessionError('INVALID_SESSION_CONFIG');
+      }
+      let restrictedAdmin;
+      try {
+        restrictedAdmin = resolveRestrictedAdminCredential(config);
+        if (restrictedAdmin) validateSessionConfig(config, policy);
+      } catch {
+        throw new SessionError('INVALID_SESSION_CONFIG');
+      }
+      let sshRoute;
+      try {
+        sshRoute = resolveSshJumpRoute(config, policy);
+      } catch {
+        throw new SessionError('INVALID_SESSION_CONFIG');
+      }
+      if (
+        sshRoute &&
+        (this.hostPrinterBinding ||
+          this.hostPortsBinding ||
+          this.hostDrivesBinding)
+      )
+        throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
       // Preserve the explicit unsupported-route refusal before starting the
       // child or initializing any session resources. Never route directly.
       if (
-        Object.hasOwn(config, 'gateway') ||
         (Object.hasOwn(config, 'proxy') &&
-          (!config.proxy || this.hostPrinterBinding))
+          (!config.proxy || this.hostPrinterBinding)) ||
+        (gatewayRoute && this.hostPrinterBinding)
       )
         throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
       if (
@@ -420,6 +492,17 @@ export class NativeSessionWorker implements SessionWorker {
         throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
       signal.addEventListener('abort', abort, { once: true });
       const build = await this.worker.start();
+      if (gatewayRoute && !build.capabilities.rdpGateway)
+        throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+      if (restrictedAdmin && !build.capabilities.rdpRestrictedAdmin)
+        throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+      if (
+        sshRoute &&
+        (!build.capabilities.rdpServerName ||
+          !build.capabilities.rdpProxy ||
+          !build.capabilities.rdpProxyAuth)
+      )
+        throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
       if (config.proxy && !build.capabilities.rdpProxy)
         throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
       if (
@@ -435,6 +518,8 @@ export class NativeSessionWorker implements SessionWorker {
           (this.hostPortsBinding.parallel.length &&
             !build.capabilities.hostParallel))
       )
+        throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
+      if (this.hostDrivesBinding && !build.capabilities.hostDrives)
         throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
       let drives;
       try {
@@ -496,16 +581,24 @@ export class NativeSessionWorker implements SessionWorker {
           undefined,
           this.hostPrinterBinding.spool === true,
         );
-      await this.worker.connect(
-        connectionConfig,
-        this.hostPortsBinding && {
-          ...hostPortsSelection(
-            this.hostPortsBinding.serial,
-            this.hostPortsBinding.parallel,
-          ),
-          ...(this.hostPortsBinding.activity ? { audit: true as const } : {}),
-        },
-      );
+      const selectedDevices =
+        this.hostPortsBinding || this.hostDrivesBinding
+          ? {
+              ...(this.hostPortsBinding
+                ? hostPortsSelection(
+                    this.hostPortsBinding.serial,
+                    this.hostPortsBinding.parallel,
+                  )
+                : {}),
+              ...(this.hostPortsBinding?.activity
+                ? { audit: true as const }
+                : {}),
+              ...(this.hostDrivesBinding
+                ? { drives: [...this.hostDrivesBinding.drives] }
+                : {}),
+            }
+          : undefined;
+      await this.worker.connect(connectionConfig, selectedDevices, policy);
     } catch (error) {
       if (error instanceof SessionError) throw error;
       if (
@@ -514,6 +607,7 @@ export class NativeSessionWorker implements SessionWorker {
           'RDP_NOT_IMPLEMENTED',
           'RDP_SETTING_NOT_IMPLEMENTED',
           'INVALID_SESSION_CONFIG',
+          'RDP_CONNECT_FAILED',
           'WORKER_MEMORY_LIMIT',
           'WORKER_CPU_LIMIT',
           'WORKER_RESOURCE_UNAVAILABLE',
@@ -679,6 +773,12 @@ export class NativeSessionWorker implements SessionWorker {
     this.events.on('display', listener);
     return () => {
       this.events.off('display', listener);
+    };
+  }
+  onMediaDirty(listener: (revision: bigint) => void): () => void {
+    this.events.on('media-dirty', listener);
+    return () => {
+      this.events.off('media-dirty', listener);
     };
   }
   onTouch(listener: (state: TouchState) => void): () => void {

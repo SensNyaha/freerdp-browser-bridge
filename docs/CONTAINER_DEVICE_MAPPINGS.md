@@ -5,7 +5,7 @@ container mounts no host devices or PC/SC socket. These optional arguments do
 not activate redirection: the packaged backend, explicit administrator policy,
 session capability and the device-specific acceptance test must all support it.
 
-Public 0.7.0 configuration validation rejects non-empty USB, serial,
+Public 0.8.0 configuration validation rejects non-empty USB, serial,
 parallel and smartcard selections and host printer selections. Compiled FreeRDP
 channels are build diagnostics, not accepted device capabilities. The mappings
 below have not been executed against physical devices; Stage 8 remains open.

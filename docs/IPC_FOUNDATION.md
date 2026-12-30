@@ -1,5 +1,61 @@
 # RWI1 foundation wire contract
 
+Current update — iteration 554: optional fixed **HELLO extension schema 2**
+(`u16 schema=2`, `u16 reserved=0`, `u32 feature mask`) follows the existing
+schema-1 block when present. Schema-2 bit 0 (`hostDrives`, requiring
+`connectCore` and schema-1 `managedDrives`) advertises CONFIGURE schema 24 host
+drives; new Node refuses host drives on workers without it, and older Node
+readers reject the unknown trailing extension and must upgrade together.
+[Host-drive contract](../PROTOCOL.md#host-drive-redirection-development-driver-free-rdpdr).
+
+Current update — iteration 542: private HELLO extension bit **1073741824**
+(`mediaDirtyNotify`, requiring `connectCore`) advertises additive kind **70**
+`MEDIA_DIRTY` (requestId=0, u64 nonzero dirty revision). The known extension
+mask is **2147483647**. After the first capture request the worker emits at most
+one outstanding wakeup when the dirty revision advances with no capture pending;
+the output queue retains one coalesced latest wakeup and Node pulls immediately
+when media credit is free, keeping a 1 s unchanged poll only as a missed-wakeup
+fallback. Legacy workers without the bit retain the prior polling path. A small
+bounded capture settle (4 ms quiet, 8 ms maximum request age, skipped for
+revision zero and forced IDR) joins consecutive paints from one visual update
+without changing the advertised FPS caps. No public browser/HTTP/WebSocket
+contract changed. [Evidence](ITERATION_542.md).
+
+Current update — iteration 512: private HELLO extension bit 536870912 adds
+`rdpRestrictedAdmin`, requiring `connectCore`; the known extension mask is
+1073741823. CONFIGURE schema 22 inherits schema 20 (not the schema-21 Gateway
+block) and appends credential mode: 1 restricted-admin password or 2
+restricted-admin NT hash. The password or 32-hex hash travels only in the
+private SECRET message under the 8196-byte envelope limit; Gateway, proxy and
+TLS-only security are refused. No worker IPC wire layout changed in iteration
+513: the Node bridge now supplies non-secret `OPENSSL_MODULES=<prefix>/lib/ossl-modules`
+to installed Linux workers only when bundled `legacy.so` exists, alongside
+sanitized `HOME`. Local config/wire/IPC, linked certificate-refusal, Windows
+10 with Samba AD domain/local administrator restricted-admin password/NT-hash
+desktop checks (Windows and Linux-linked GCC 8.3.0 workers) pass; non-admin
+domain accounts reach Windows account restriction and logoff, not a desktop,
+and wider Windows Server OS/domain profiles remain open. Iteration 512's
+12,915-byte frame was the initial blank framebuffer; corrected in Iteration 513.
+[Wire contract](../PROTOCOL.md#6-worker-ipc).
+
+Current update — iteration 545: live CON-02 verification passes for the named
+Windows Server 2022 RD Gateway HTTP/NTLM profile from an Astra Linux 1.7.5
+Linux-linked worker: same and separate gateway credentials, nonblank desktop
+frames, exact target certificate prompts, gateway/target authentication
+failures, timeout, cancellation and joined cleanup. RPC transport, PAA
+access-token and wider profiles remain unclaimed.
+[Evidence](ITERATION_545.md). [Wire contract](../PROTOCOL.md#6-worker-ipc).
+
+Current update — iteration 511: private HELLO extension bit 268435456 adds
+`rdpGateway`, requiring `connectCore`. CONFIGURE schema 21 inherits schema 20 and
+appends the gateway route/credential mode; gateway passwords and access tokens
+travel only in the separate SECRET message with an 8196-byte schema-21 limit.
+Gateway plus an explicit proxy, enabled gateway with printer cache/spool, and
+enabled gateway reconnect are refused. Local config/wire/IPC and loopback TLS
+refusal, timeout and cancellation checks pass; live Gateway acceptance (CON-02)
+remained open at that iteration and was later closed for the named profile in
+[Iteration 545](ITERATION_545.md). [Wire contract](../PROTOCOL.md#6-worker-ipc).
+
 Current update — iteration 502: private HELLO extension bit 134217728 adds
 `freeRdpLogging`, requiring `connectCore`. CONFIGURE schema 20 inherits schema
 19 and appends a canonical log level and up to 16 bounded `logger:LEVEL` filters.
@@ -94,9 +150,9 @@ are fatal protocol errors. Request IDs correlate exactly one request/reply; repl
 | SHUTDOWN | 5 | empty |
 | SHUTDOWN_ACK | 6 | empty |
 | ERROR | 7 | u32 errorCode: 2 incompatible negotiation, 3 invalid lifecycle state, 4 media encode failure, 5 media/input not connected, 6 input queue/contact capacity full, 8 input paused during display transition, 9 Unicode input not negotiated, 10 touch unavailable, 11 invalid touch transition |
-| CONFIGURE | 8 | connection schemas v1..v20; 2,048 bytes for v1..v14 and 16,384 bytes for v15..v20; [IP selection](IP_SETTINGS.md), [appearance projection](RDP_PERFORMANCE_SETTINGS.md), [private input opt-in](MICROPHONE_WORKER.md), [FreeRDP diagnostic logging](../PROTOCOL.md#6-worker-ipc) |
+| CONFIGURE | 8 | connection schemas v1..v22; 2,048 bytes for v1..v14 and 16,384 bytes for v15..v22; [IP selection](IP_SETTINGS.md), [appearance projection](RDP_PERFORMANCE_SETTINGS.md), [private input opt-in](MICROPHONE_WORKER.md), [FreeRDP diagnostic logging](../PROTOCOL.md#6-worker-ipc), [RDP Gateway and restricted admin](../PROTOCOL.md#6-worker-ipc) |
 | CONFIGURE_ACK | 9 | empty |
-| SECRET | 10 | canonical UTF-8 password, no NUL, 0..4096 bytes |
+| SECRET | 10 | legacy canonical UTF-8 password, no NUL, 0..4096 bytes; schema 21 uses the structured gateway envelope; schema 22 uses restricted-admin password or 32-hex NT hash; maximum 8196 bytes ([wire](../PROTOCOL.md#6-worker-ipc)) |
 | SECRET_ACK | 11 | empty |
 | CONNECT | 12 | empty |
 | CONNECT_ACK | 13 | empty; connection proceeds asynchronously |
@@ -111,7 +167,7 @@ are fatal protocol errors. Request IDs correlate exactly one request/reply; repl
 | INPUT | 22 | exactly 12 bytes; [input layout](INPUT.md) |
 | INPUT_ACK | 23 | empty; FreeRDP input API succeeded; echoes INPUT or INPUT_TEXT requestId |
 | PIPELINE_STATS | 24 | empty; requires diagnostics capability |
-| PIPELINE_STATS_ACK | 25 | exactly eight u64 counters/timings (64 bytes), described below |
+| PIPELINE_STATS_ACK | 25 | exactly twelve u64 counters/timings (96 bytes), described below |
 | CURSOR_UPDATE | 26 | 40-byte metadata + optional RGBA8, maximum 589,864 bytes; requestId=0; [cursor layout](CURSOR.md) |
 | DISPLAY_UPDATE | 27 | exactly 32 bytes, server-observed display/reset and negotiated limits; requestId=0 |
 | DISPLAY_RESIZE | 28 | exactly u16 width, u16 height; one pending request per worker |
@@ -126,6 +182,7 @@ are fatal protocol errors. Request IDs correlate exactly one request/reply; repl
 | MICROPHONE_PCM | 39 | exactly 3864 bytes; captured PCM, nonzero requestId; [input codec](MICROPHONE_PCM_WIRE.md) |
 | MICROPHONE_RESULT | 40 | exactly 4 bytes; schema/result/reserved, echoes requestId; current worker replies unavailable |
 | MICROPHONE_STATE | 41 | exactly 40 bytes; input readiness/epoch, requestId=0; [status contract](MICROPHONE_STATE.md), experimental raw schema-7 worker emission |
+| MEDIA_DIRTY | 70 | exactly u64 nonzero dirty revision; requestId=0; latest coalesced wakeup after the first media capture, gated by HELLO extension bit 1073741824 |
 
 HELLO_ACK: u16 negotiatedVersion (1), u16 capabilities (bit 0 lifecycle, bit 1 usable browser RDP,
 bit 2 experimental connection core, bit 3 experimental JPEG capture, bit 4 experimental AVC capture,
@@ -164,6 +221,9 @@ Iteration 110 permits one optional fixed eight-byte suffix after the seven
 HELLO strings: u16 schema 1, u16 zero, u32 feature mask. Bit 0 is microphoneReset
 and requires base pcmInput. Missing suffix means false; unknown mask bits,
 partial/repeated suffixes or extra bytes reject before configuration/secrets.
+The known mask is **2147483647**; bit 30 (1073741824) is private
+`mediaDirtyNotify` and requires connectCore. It is emitted by linked workers and
+is false for older workers/foundation builds.
 
 Iteration 137 assigns bit 1 to private opusInput. This bit requires bit 0 and
 base connectCore; microphoneReset still requires base pcmInput. Guarded
@@ -343,8 +403,13 @@ There is at most one CAPTURE pending in Node and native code. The RDP thread own
 paint revisions and reads/encodes the current BGRA framebuffer after processing updates;
 there is no raw-frame queue. The worker enforces a 50 ms minimum interval. A fresh
 attachment requests revision zero; subsequent requests pass its last received revision.
-Equal revisions return only metadata. Resize increments revision. See MEDIA_JPEG.md
-for browser credit and RWB1 framing; H.264/cursor/GFX acceptance remains separate.
+Equal revisions return only metadata. Resize increments revision. With
+`mediaDirtyNotify`, a dirty revision advance emits one `MEDIA_DIRTY` wakeup when no
+capture is pending; a normal changed capture first settles for up to 4 ms of paint
+quiet (8 ms maximum request age) so consecutive callbacks from one update can share
+one frame. Revision zero, forced IDR and unchanged replies skip that settle; the
+configured FPS interval is still enforced. See MEDIA_JPEG.md for browser credit and
+RWB1 framing; H.264/cursor/GFX acceptance remains separate.
 
 ## AVC capture payload
 
@@ -367,17 +432,26 @@ JPEG and AVC share one pending request across codecs. All encoding runs on the
 RDP thread. AVC uses a 34 ms minimum interval; the event wait wakes at the pending
 frame deadline. No attachment means no requests or encoding. Capture revision
 zero also forces initial IDR. Browser delivery/recovery is defined in MEDIA_H264.md.
+Node uses `MEDIA_DIRTY` wakeups when negotiated and falls back to its legacy paced
+pull (or a 1 s unchanged poll if a wakeup appears missed); render credit remains
+one in-flight frame in both cases.
 
 ## Bounded pipeline diagnostics
 
 PIPELINE_STATS is available after HELLO on linked workers, including before connection.
 It returns lifetime RDP check count, dirty paint count, encoded-frame count, encode mean
 microseconds, recent encode p95 microseconds, lifetime encode maximum microseconds,
-maximum checks per read batch and maximum read-batch microseconds, in that order.
-All fields are big-endian u64; Node rejects unsafe integers and inconsistent bounds.
-The p95 uses nearest rank over at most 128 recent encodes. Encoding includes lazy
-provider initialization and pixel conversion, excludes IPC serialization/write and
-unchanged captures. No pixels, host, user, certificate or input values are included.
+maximum checks per read batch, maximum read-batch microseconds, changed-frame
+paint-to-send count, lifetime paint-to-send mean microseconds, recent paint-to-send p95
+microseconds and lifetime paint-to-send maximum microseconds, in that order (12
+big-endian u64 values; 96-byte ACK). Node rejects unsafe integers and inconsistent
+bounds. Both p95 values use nearest rank over at most 128 recent samples. Encoding
+includes lazy provider initialization and pixel conversion and excludes IPC
+serialization/write and unchanged captures. Paint-to-send samples only actual dirty
+revision frames after the initial attachment frame: from the latest FreeRDP paint
+event that produced the revision to completion of the worker frame IPC send (including
+capture wait, encode and IPC serialization/write; excludes subsequent Node/WS/browser
+time). No pixels, host, user, certificate or input values are included.
 Foundation workers do not advertise diagnostics; this is private IPC, not a browser endpoint.
 
 Before capture, the worker drains ready FreeRDP handles for up to 8 ms or 256 checks.
@@ -452,11 +526,19 @@ full control FIFO refuse admission instead of silently dropping request results.
 Incoming request/secret/config classes are refused. Typed control/video semantics
 still belong to their producers/receivers; this foundation validates their envelope.
 
-At most 69 records / 9,248,283 wire bytes are retained, excluding C++ allocator and
-container overhead. Stats expose current records/bytes, byte high water and audio/
-cursor replacements/audio reset discards. A future writer additionally owns one
-in-flight record. Pipe deadlines/cancellation, drain/failure policy and activation
-are not supplied by this pure component. [Evidence](history/iterations/051-100.md#iteration-054).
+At most 69 records / 9,248,283 wire bytes are retained in that historical
+component, excluding C++ allocator and container overhead. Stats expose current
+records/bytes, byte high water and audio/cursor/media-dirty replacements/audio
+reset discards. A future writer additionally owns one in-flight record. Pipe
+deadlines/cancellation, drain/failure policy and activation are not supplied by
+this pure component. [Evidence](history/iterations/051-100.md#iteration-054).
+
+Iteration 542 adds one latest `MEDIA_DIRTY` slot before video in take order.
+Its 8 payload bytes add 32 wire bytes and one record to the full-queue bound:
+`max_records` is 89 (64 control + 16 cache + 9 media/latest slots) and the
+maximum tested queued bytes is 26,091,227. A later wakeup replaces an unsent one
+and increments `replaced_media_dirty`; malformed/unavailable-correlation wakeups
+are refused. This remains bounded output storage, not a latency or RSS claim.
 
 Current iteration 228 extends that historical inventory with two dedicated
 clipboard slots: latest typed scalar state and one nonreplaceable correlated

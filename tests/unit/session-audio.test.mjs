@@ -104,6 +104,36 @@ test('managed audio source enforces readiness reset epochs and capture progress 
   }
 });
 
+test('managed audio source device removal clears configuration and reopens a fresh marked packet', () => {
+  for (const codec of ['pcm', 'opus']) {
+    const source = new SessionAudioSource(codec);
+    source.acceptEvent(state(1n, 'ready', 1n));
+    source.acceptEvent(config(codec, 1n));
+    source.acceptEvent(packet(codec, 0n, true, 1n));
+    source.acceptEvent(state(2n, 'closed', 2n));
+    assert.equal(source.snapshot().config, undefined);
+    assert.equal(source.snapshot().state.availability, 'closed');
+    assert.throws(
+      () => source.acceptEvent(packet(codec, 20000n, false, 1n)),
+      ProtocolError,
+    );
+    source.acceptEvent(state(3n, 'ready', 2n));
+    source.acceptEvent(config(codec, 2n));
+    const reopened = source.acceptEvent(packet(codec, 20000n, true, 2n));
+    assert.equal(reopened.packet.epoch, 2n);
+    assert.equal(reopened.packet.discontinuity, true);
+    assert.throws(
+      () => source.acceptEvent(packet(codec, 40000n, true, 1n)),
+      ProtocolError,
+    );
+    assert.throws(
+      () => source.acceptEvent(state(4n, 'ready', 1n)),
+      ProtocolError,
+    );
+    assert.equal(source.snapshot().state.epoch, 2n);
+  }
+});
+
 test('managed audio snapshots copy metadata and never retain or replay source packet bytes', () => {
   for (const codec of ['pcm', 'opus']) {
     const source = new SessionAudioSource(codec);

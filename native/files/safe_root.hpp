@@ -1,4 +1,5 @@
 #pragma once
+#include "basic.hpp"
 #include "../compat/span.hpp"
 #include <array>
 #include <cstddef>
@@ -42,6 +43,31 @@ struct MetadataResult {
   std::uint64_t bytes = 0;
   FileIdentity identity{};
 };
+struct HostStatResult {
+  Status status = Status::invalid;
+  EntryKind kind = EntryKind::file;
+  MetadataResult metadata{};
+  FileBasic basic{};
+};
+struct HostDirectoryEntry {
+  std::string name;
+  EntryKind kind = EntryKind::file;
+  MetadataResult metadata{};
+  FileBasic basic{};
+};
+struct HostDirectoryResult {
+  Status status = Status::invalid;
+  std::vector<HostDirectoryEntry> entries;
+};
+struct HostVolumeResult {
+  Status status = Status::invalid;
+  std::uint64_t total = 0;
+  std::uint64_t available = 0;
+};
+struct FileBasicResult {
+  Status status = Status::invalid;
+  FileBasic basic{};
+};
 struct EmptyResult {
   Status status = Status::invalid;
   bool empty = false;
@@ -78,6 +104,8 @@ public:
   IoResult write(std::uint64_t offset, ::bridge::compat::span<const std::uint8_t> input);
   SizeResult size();
   MetadataResult metadata();
+  FileBasicResult basic();
+  Status set_times(const FileBasic &basic, std::uint8_t preserve = 0);
   Status resize(std::uint64_t bytes);
 };
 struct OpenResult {
@@ -103,6 +131,19 @@ public:
   // until the session owner, quota accounting and opaque-ID boundary are installed.
   static std::pair<Status, SafeRoot> open(const std::filesystem::path &private_root,
                                           RootAccess access = RootAccess::read_write);
+  // Trusted host directory/volume root, already selected by deployment policy.
+  // Descendants still use handle-relative, reparse-free resolution; root is not
+  // owned, emptied, repaired or cleaned up by this object.
+  static std::pair<Status, SafeRoot> open_host(const std::filesystem::path &host_root,
+                                               RootAccess access = RootAccess::read_only);
+  HostStatResult stat_host(std::string_view relative) const;
+  HostDirectoryResult list_host(std::string_view relative,
+                                std::size_t entry_limit = 65536) const;
+  HostVolumeResult volume_host() const;
+  Status set_times_host(std::string_view relative, const FileIdentity &expected,
+                        const FileBasic &basic) const;
+  Status set_basic_host(std::string_view relative, EntryKind kind, const FileBasic &basic,
+                        std::uint8_t preserve = 0) const;
   // Native lifecycle host only: duplicate its already-held directory handle
   // without reopening a pathname or relaxing sharing/ownership checks.
   static std::pair<Status, SafeRoot> duplicate_private(std::uintptr_t borrowed);

@@ -4,14 +4,16 @@
 Node.js для HTTP/WebSocket API. FreeRDP выполняется вне процесса Node.js.
 Можно встроить bridge в существующий backend или установить отдельную службу.
 
-Опубликованный релиз **0.7.0** добавляет ограниченную инвентаризацию устройств хоста
-через Node SDK, четыре серверных адаптера и отдельную команду standalone.
-Десять точных npm-пакетов проверены в независимых проектах Windows/Linux;
-standalone MSI/DEB/RPM/ZIP/TGZ и обновления с 0.6.0 проверены на Windows
-Server 2025, Ubuntu 24.04, Astra Linux 1.7.5 и RED OS 7.3.
-[Статус публикации, приёмка и границы поддержки](docs/RELEASE_0_7_0.md).
-Обнаружение устройств не включает их перенаправление в RDP.
+Опубликованный релиз **0.8.0** добавляет явные HTTP CONNECT/SOCKS5
+proxy-маршруты, настройки TLS и сертификатного имени, сохраняемое доверие
+сертификатам, ограниченное пересоздание worker-процесса, idle-timeout, безопасное
+снятие ввода и включаемое диагностическое логирование.
+[Статус публикации, приёмка и границы поддержки](docs/RELEASE_0_8_0.md).
+Явные ограничения CON-03/CON-05 и более широкие V1-профили остаются открытыми.
+В 0.7.0 добавлена ограниченная инвентаризация устройств хоста через Node SDK,
+четыре серверных адаптера и отдельную команду standalone.
 [API инвентаризации](DEVICE_REDIRECTION.md), [команда оператора](docs/STANDALONE.md#operator-only-host-inventory).
+Обнаружение устройств не включает их перенаправление в RDP.
 В 0.6.0 добавлены управляемое файловое хранилище с HTTP-передачей и
 перенаправляемые RDP-диски. [Настройка, примеры и ограничения](docs/FILES.md).
 Файловый Ctrl+C/Ctrl+V остаётся отдельной незавершённой возможностью.
@@ -22,7 +24,7 @@ Server 2025, Ubuntu 24.04, Astra Linux 1.7.5 и RED OS 7.3.
 
 | Задача | С чего начать |
 | --- | --- |
-| Установить отдельный web-сервер с приватным Node.js | [Standalone: установка и эксплуатация](docs/STANDALONE.md), [скачать 0.7.0](https://github.com/SensNyaha/freerdp-browser-bridge/releases/tag/v0.7.0) |
+| Установить отдельный web-сервер с приватным Node.js | [Standalone: установка и эксплуатация](docs/STANDALONE.md), [скачать 0.8.0](https://github.com/SensNyaha/freerdp-browser-bridge/releases/tag/v0.8.0) |
 | Подключить к Fastify | [Реальный проект Fastify](docs/FASTIFY_USAGE.md) |
 | Подключить к NestJS | [Реальный проект NestJS](docs/NESTJS_USAGE.md) |
 | Подключить к Node HTTP/HTTPS | [Реальный проект node:http](docs/NODE_HTTP_USAGE.md) |
@@ -34,10 +36,10 @@ Server 2025, Ubuntu 24.04, Astra Linux 1.7.5 и RED OS 7.3.
 Например, Express на Linux x64/glibc:
 
 ```sh
-npm install express@5.3.0 @freerdp-bridge/express@0.7.0 @freerdp-bridge/runtime-linux-x64-gnu@0.7.0
+npm install express@5.3.0 @freerdp-bridge/express@0.8.0 @freerdp-bridge/runtime-linux-x64-gnu@0.8.0
 ```
 
-На Windows x64 выбирайте `@freerdp-bridge/runtime-win32-x64@0.7.0`.
+На Windows x64 выбирайте `@freerdp-bridge/runtime-win32-x64@0.8.0`.
 Готовым npm/standalone комплектам не нужен системный FreeRDP или компилятор.
 Для standalone не нужен и глобальный Node.js. macOS, ARM и musl этими
 проверками не приняты.

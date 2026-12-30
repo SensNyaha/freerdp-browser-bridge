@@ -186,11 +186,93 @@ in-memory byte buffers in the manager, restored per private worker start and
 zero-filled when reconnect or session cleanup runs; no credential enters logs,
 metrics, persistence, argv or environment. The manager refuses reconnect for
 stateful or unsupported features at session creation with
-`RDP_SETTING_NOT_IMPLEMENTED`: Gateway, managed files/drives (including spool),
+`RDP_SETTING_NOT_IMPLEMENTED`: enabled Gateway routes, restricted-admin /
+pass-the-hash target authentication (credentials are not retained for
+replacement), managed files/drives (including spool),
 printers, serial/parallel ports, clipboard, audio output/microphone, RemoteApp,
 smartcards/USB/camera/WebAuthn and channel selections. Plain desktop, cursor,
-media capture, certificate/TLS settings and proxy routes can reconnect. The
-native worker still persists nothing and a fresh worker receives no old lease.
+media capture, certificate/TLS settings, proxy routes and policy-gated SSH jump
+routes can reconnect; SSH jump starts a fresh tunnel for each replacement worker.
+The native worker still persists nothing and a fresh worker receives no old lease.
+
+## SSH jump transport
+
+`ssh: { host, port?, username }` selects one explicit jump host only when the
+trusted host supplies `SessionConfigPolicy.sshJump` (or
+`SessionManagerOptions.sshJump`) with an exact allowed target, host-owned
+private key file and strict `known_hosts` file. Untrusted session JSON can never
+supply key paths or known-host files. Gateway, proxy, restricted-admin, target
+IP-family preference/force and host printer/port bindings are refused; policy
+admission is checked before worker startup and older workers lacking
+`rdpServerName`/`rdpProxy`/`rdpProxyAuth` are refused with
+`RDP_SETTING_NOT_IMPLEMENTED`. Node opens a single-use authenticated loopback
+HTTP CONNECT tunnel (per-session token delivered only through private worker
+IPC), runs OpenSSH key-only strict host-key verification (`-W` stdio mode,
+isolated config/known-hosts, no TTY/local commands/forwardings) and preserves
+the original worker target endpoint, server name and TLS validation. The tunnel
+is closed with worker shutdown/failure/reconnect; no SSH key or tunnel state is
+persisted and no session credential enters SSH argv or environment. One jump
+host/public-key auth only; multi-hop chains, agent/password auth and
+proxy/gateway chaining remain outside this slice. See
+[SSH jump](SSH_JUMP.md) and [ADR-013](adr/ADR-013-ssh-jump-transport.md).
+
+## Local RDP Gateway route
+
+`gateway.enabled` selects an explicit RDP Gateway route (host, port default
+443, transport `auto`/`http`/`rpc`) with same target credentials, separate
+gateway username/password or an access token. `validateSessionConfig` enforces
+the field and credential-mode rules before worker startup; Gateway is mutually
+exclusive with an explicit proxy, and enabled Gateway is refused with host
+printer cache/spool or reconnect. The worker advertises `rdpGateway` in HELLO
+and `--capabilities`; older workers are refused with
+`RDP_SETTING_NOT_IMPLEMENTED` before CONFIGURE/SECRET. Gateway secrets travel
+only in the private SECRET message, are redacted from FreeRDP logs and never
+enter argv, environment, public errors or metrics. Gateway TLS is strictly
+verified against the configured gateway host/port; target certificate policy
+still applies to the RDP server inside the tunnel. Local schema/config/wire,
+private IPC, certificate-refusal, timeout and cancellation checks pass; live
+connection through a real Windows Server 2022 RD Gateway (HTTP/NTLM, same and
+separate gateway credentials, desktop frames, authentication failure, timeout,
+cancellation and cleanup) now passes for the named profile in
+[Iteration 545](ITERATION_545.md). RPC transport, live PAA access-token and
+wider profiles remain unclaimed.
+See [connection core](CONNECTION_CORE.md) and [PROTOCOL](../PROTOCOL.md).
+
+## Restricted-admin and pass-the-hash target authentication
+
+`auth.mode: 'restricted-admin'` supports password (`auth.password`) or
+pass-the-hash (`auth.passwordHash`, exactly 32 ASCII hex characters with
+`auth.password` omitted) only when the host supplies an explicit
+`restrictedAdmin: true` policy (`SessionConfigPolicy` to
+`validateSessionConfig`/`WorkerProcess.connect`, or
+`SessionManagerOptions.restrictedAdmin`). Untrusted session JSON, omitted or
+false policy, conflicting credential combinations, enabled Gateway, any proxy
+and TLS-only security are refused before worker startup. `SessionManager` also
+refuses reconnect for these configurations so credentials are not retained for
+worker replacement. The worker advertises `rdpRestrictedAdmin` in HELLO and
+`--capabilities` (extension bit 536870912); older workers are refused with
+`RDP_SETTING_NOT_IMPLEMENTED`. CONFIGURE schema 22 carries only the credential
+mode; the password or NT hash travels only in the private SECRET message, is
+redacted from native logs and wiped after connect settles. There is no
+argv/environment/error/metric disclosure. Windows workers force WinPR SSPI and
+the bundled legacy provider path through non-secret sanitized environment
+variables (`WINPR_NATIVE_SSPI=0`, `OPENSSL_MODULES=<worker directory>`); Linux
+workers set `OPENSSL_MODULES=<prefix>/lib/ossl-modules` only when the installed
+`legacy.so` exists and retain `HOME` for FreeRDP settings. Live verification
+against a Windows 10 target joined to a Samba AD domain passes both
+restricted-admin password and NT-hash modes for a domain administrator (including
+explicit NLA and uppercase hashes) and a local administrator, with stable
+nonblank desktop JPEG frames; wrong secrets end `RDP_AUTHENTICATION_FAILED`.
+The target must allow Restricted Admin mode
+(`HKLM\SYSTEM\CurrentControlSet\Control\Lsa\DisableRestrictedAdmin` DWORD 0); a
+non-admin domain user reaches a Windows account-restriction screen (27,523-byte
+frame) and is logged off by the server (native error 65548), not a desktop.
+Linux-linked GCC 8.3.0 worker verification against the same Windows 10 target
+passes the named modes with secrets absent from argv/environment/logs/outcomes
+and cleaned runtimes. Iteration 512's 12,915-byte frame was the initial blank
+framebuffer and is superseded by [Iteration 513](ITERATION_513.md); wider
+Windows Server/domain OS profiles remain open. See
+[connection core](CONNECTION_CORE.md) and [PROTOCOL](../PROTOCOL.md).
 
 Live checks on Astra Linux 1.7.4/1.7.5 and RED OS 7.3 XRDP cover controlled
 transport loss/restore, failed retry connects, bounded timeout exhaustion,
@@ -199,9 +281,15 @@ and sibling-session survival with empty-runtime cleanup. Post-render explicit
 reset release of inherited modifiers/buttons now passes on exact Astra Linux
 1.7.5 and RED OS 7.3 XRDP ([Iteration 501](ITERATION_501.md)); legacy Astra
 Linux 1.7.4 XRDP 0.9.21.1 aborts on input and is not counted. Live
-authentication refusal remains open: XRDP keeps its login dialog instead of returning an RDP
-authentication failure, and the new Windows lab endpoint was not configured for
-RDP. Manager/linked tests cover fixed non-retryable authentication refusal.
+authentication refusal now passes on the Windows 10 RDP lab target with
+nonblank desktop evidence: correct credentials reached a stable 109,743-byte
+desktop frame, a wrong password ended `RDP_AUTHENTICATION_FAILED` (native
+error 131092) with one certificate prompt and empty-runtime cleanup, and a
+second live session stayed connected with the same nonblank desktop frame
+re-captured after the refusal and after the failed session closed
+([Iteration 513](ITERATION_513.md); Iteration 512's 12,915-byte frames were the
+blank initial framebuffer). Manager/linked tests cover fixed non-retryable
+authentication refusal.
 
 ## Idle session timeout
 
@@ -434,3 +522,34 @@ allocation or audio queue depth. Decisions and valid active timing do not prove
 remote recording or physical permission. Labels are fixed codec/operation/result/
 reason/bucket enums, without session/device/identity or source-clock metadata.
 [Exact names, semantics and retained gaps](MICROPHONE_METRICS.md).
+
+## Host-drive selection (development; driver-free RDPDR)
+
+`SessionManagerOptions.hostDrives` accepts the trusted deployment binding list
+`{ allow: [{ name, path, readOnly? }] }` (1..8 unique aliases; absolute host
+directory or removable-volume root up to 1024 UTF-8 bytes; Windows drive-letter
+paths such as `E:\` or `E:\Backup`, Linux absolute paths). Session JSON may only
+request `redirection.drives: [{ name, source: { kind: 'host-drive' },
+readOnly? }]` with an alias from that list. Session `host-path` sources, paths,
+unknown aliases, duplicate aliases, `.`/`..` components and non-absolute paths
+are refused. Descriptor validation enforces absolute paths, control-character
+rejection, `.`/`..` component refusal, case-insensitive path/alias uniqueness
+with combined DOS names across managed and host drives, and at most 32 total
+RDPDR shares. `validateSessionConfig` enforces
+`SessionConfigPolicy.hostDriveNames`; the resolved path never enters snapshots,
+events, logs, errors or metrics, and a rejected request starts no worker.
+Effective read-only is the OR of trusted policy and session request.
+
+Selection resolves trusted descriptors before worker creation and passes them
+only through private IPC. Workers advertise `hostDrives` through optional HELLO
+extension schema 2 (requiring `connectCore` and schema-1 `managedDrives`);
+older workers without that explicit capability are refused before
+CONFIGURE/SECRET. Host drives do not require `filesPolicy` unless sandbox
+drives are also selected. CONFIGURE schema 24 carries 1..8 descriptors after
+the gateway/auth tail and a zero USB count in this host-drive-only build; the
+native share backend validates handle-relative traversal, refuses
+symlink/junction roots and reparse traversal, enforces read-only policy and
+bounds its cached metadata. Reconnect and SSH jump remain unsupported with
+selected host drives (`RDP_SETTING_NOT_IMPLEMENTED`). This is the driver-free
+RDPDR drive-redirection path for local folders and removable flash volumes; it
+does not use URBDRC or install host USB drivers.

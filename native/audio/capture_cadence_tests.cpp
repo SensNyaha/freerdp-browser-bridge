@@ -80,6 +80,27 @@ TEST_CASE("Capture cadence rejects invalid starts and backward clocks without ch
   REQUIRE(clock.deadline() == 10000);
 }
 
+TEST_CASE("Capture cadence follows exact rational 44.1 kHz deadlines without drift") {
+  for (const auto frames : {441U, 882U, 2205U, 4410U}) {
+    CaptureCadence clock;
+    REQUIRE(clock.start(1, frames, 123, 44100));
+    for (std::uint64_t packet = 0; packet < 3000; ++packet) {
+      const auto exact = 123 + (packet * frames * 10000 + 440) / 441;
+      REQUIRE(clock.deadline() == exact);
+      if (packet)
+        REQUIRE(clock.poll(exact - 1).status == CaptureTickStatus::waiting);
+      const auto due = clock.poll(exact);
+      REQUIRE(due.status == CaptureTickStatus::due);
+      REQUIRE(due.skipped_frames == 0);
+      REQUIRE(clock.poll(exact).status == CaptureTickStatus::waiting);
+    }
+    REQUIRE(clock.stats().callbacks == 3000);
+    REQUIRE(clock.stats().skipped_frames == 0);
+  }
+  CaptureCadence invalid;
+  REQUIRE_FALSE(invalid.start(1, 960, 0, 32000));
+}
+
 TEST_CASE("Capture cadence handles the full integer clock range without wrapping or loops") {
   constexpr auto max = (std::numeric_limits<std::uint64_t>::max)();
   CaptureCadence clock;

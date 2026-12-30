@@ -249,6 +249,257 @@ TEST_CASE("FreeRDP diagnostic logging CONFIGURE v20 validates level, filters and
   REQUIRE_THROWS_AS(decode_connection_config(make(2, {tooLong})), ProtocolError);
 }
 
+namespace {
+std::vector<std::uint8_t> gateway_base20() {
+  auto bytes = settings(0, 0);
+  bytes[1] = 20;
+  bytes.insert(bytes.end(), {0, 0, 0, 0, 0, 0}); // Direct proxy route.
+  bytes.push_back(2);
+  append_text(bytes, "");
+  bytes.push_back(6);
+  append_be(bytes, 0, 2);
+  return bytes;
+}
+void append_gateway(std::vector<std::uint8_t> &bytes, std::uint8_t mode,
+                    std::uint8_t transport, unsigned port, const std::string &host,
+                    const std::string &username = "", const std::string &domain = "") {
+  bytes.push_back(mode);
+  bytes.push_back(transport);
+  append_be(bytes, port, 2);
+  append_text(bytes, host);
+  append_text(bytes, username);
+  append_text(bytes, domain);
+}
+std::vector<std::uint8_t> restricted_admin_base22() {
+  auto bytes = gateway_base20();
+  bytes[1] = 22;
+  bytes[26] = 0; // Auto security preserves NLA for restricted admin.
+  return bytes;
+}
+} // namespace
+
+TEST_CASE("RDP Gateway CONFIGURE v21 validates route, modes, fields and bounds") {
+  auto same = gateway_base20();
+  same[1] = 21;
+  append_gateway(same, 0, 0, 443, "gateway.example.test");
+  const auto decoded = decode_connection_config(same);
+  REQUIRE(decoded.gateway_enabled);
+  REQUIRE(decoded.gateway_mode == 0);
+  REQUIRE(decoded.gateway_transport == 0);
+  REQUIRE(decoded.gateway_port == 443);
+  REQUIRE(decoded.gateway_host == "gateway.example.test");
+  REQUIRE(decoded.gateway_username.empty());
+  REQUIRE(decoded.gateway_domain.empty());
+  REQUIRE(decoded.proxy_type == 0);
+  for (std::size_t n = 0; n < same.size(); ++n)
+    REQUIRE_THROWS_AS(decode_connection_config(::bridge::compat::span(same).first(n)),
+                      ProtocolError);
+  auto extra = same;
+  extra.push_back(0);
+  REQUIRE_THROWS_AS(decode_connection_config(extra), ProtocolError);
+  auto future = same;
+  future[1] = 22;
+  REQUIRE_THROWS_AS(decode_connection_config(future), ProtocolError);
+
+  auto separate = gateway_base20();
+  separate[1] = 21;
+  append_gateway(separate, 1, 1, 8443, "::1", "gateway-user", "EXAMPLE");
+  const auto routed = decode_connection_config(separate);
+  REQUIRE(routed.gateway_mode == 1);
+  REQUIRE(routed.gateway_transport == 1);
+  REQUIRE(routed.gateway_port == 8443);
+  REQUIRE(routed.gateway_host == "::1");
+  REQUIRE(routed.gateway_username == "gateway-user");
+  REQUIRE(routed.gateway_domain == "EXAMPLE");
+
+  auto token = gateway_base20();
+  token[1] = 21;
+  append_gateway(token, 2, 2, 443, "gateway.example.test");
+  const auto tokenConfig = decode_connection_config(token);
+  REQUIRE(tokenConfig.gateway_mode == 2);
+  REQUIRE(tokenConfig.gateway_transport == 2);
+
+  auto proxied = settings(0, 0);
+  proxied[1] = 21;
+  proxied.insert(proxied.end(), {1, 0, 0x1f, 0x90});
+  append_text(proxied, "proxy.example.test");
+  proxied.push_back(2);
+  append_text(proxied, "");
+  proxied.push_back(6);
+  append_be(proxied, 0, 2);
+  append_gateway(proxied, 0, 0, 443, "gateway.example.test");
+  REQUIRE_THROWS_AS(decode_connection_config(proxied), ProtocolError);
+
+  const auto make = [](std::uint8_t mode, std::uint8_t transport, unsigned port,
+                       const std::string &host, const std::string &username = "",
+                       const std::string &domain = "") {
+    auto bytes = gateway_base20();
+    bytes[1] = 21;
+    append_gateway(bytes, mode, transport, port, host, username, domain);
+    return bytes;
+  };
+  REQUIRE_THROWS_AS(decode_connection_config(make(3, 0, 443, "gateway.example.test")),
+                    ProtocolError);
+  REQUIRE_THROWS_AS(decode_connection_config(make(0, 3, 443, "gateway.example.test")),
+                    ProtocolError);
+  REQUIRE_THROWS_AS(decode_connection_config(make(0, 0, 0, "gateway.example.test")),
+                    ProtocolError);
+  for (const auto &host : {"", "bad..host", "http://localhost", "[::1]", "a\r\nb"})
+    REQUIRE_THROWS_AS(decode_connection_config(make(0, 0, 443, host)), ProtocolError);
+  REQUIRE_THROWS_AS(decode_connection_config(make(1, 0, 443, "gateway.example.test")),
+                    ProtocolError);
+  REQUIRE_THROWS_AS(decode_connection_config(make(0, 0, 443, "gateway.example.test",
+                                                   "gateway-user")),
+                    ProtocolError);
+  REQUIRE_THROWS_AS(decode_connection_config(make(0, 0, 443, "gateway.example.test", "",
+                                                   "EXAMPLE")),
+                    ProtocolError);
+  REQUIRE_THROWS_AS(decode_connection_config(make(2, 0, 443, "gateway.example.test",
+                                                   "gateway-user")),
+                    ProtocolError);
+  for (const auto mode : {std::uint8_t{0}, std::uint8_t{1}, std::uint8_t{2}}) {
+    auto emptyTarget =
+        make(mode, 0, 443, "gateway.example.test", mode == 1 ? "gateway-user" : "");
+    REQUIRE(emptyTarget[13] == 0);
+    REQUIRE(emptyTarget[14] == 1);
+    REQUIRE(emptyTarget[15] == 'u');
+    emptyTarget[14] = 0;
+    emptyTarget.erase(emptyTarget.begin() + 15);
+    REQUIRE_THROWS_AS(decode_connection_config(emptyTarget), ProtocolError);
+  }
+}
+
+TEST_CASE("Restricted-admin CONFIGURE v22 validates credential mode, NLA and direct route") {
+  for (const std::uint8_t mode : {std::uint8_t{1}, std::uint8_t{2}}) {
+    auto bytes = restricted_admin_base22();
+    bytes.push_back(mode);
+    const auto decoded = decode_connection_config(bytes);
+    REQUIRE(decoded.auth_mode == mode);
+    REQUIRE_FALSE(decoded.gateway_enabled);
+    REQUIRE(decoded.proxy_type == 0);
+    for (std::size_t n = 0; n < bytes.size(); ++n)
+      REQUIRE_THROWS_AS(decode_connection_config(::bridge::compat::span(bytes).first(n)),
+                        ProtocolError);
+    auto extra = bytes;
+    extra.push_back(0);
+    REQUIRE_THROWS_AS(decode_connection_config(extra), ProtocolError);
+  }
+  for (const std::uint8_t mode : {std::uint8_t{0}, std::uint8_t{3}}) {
+    auto bad = restricted_admin_base22();
+    bad.push_back(mode);
+    REQUIRE_THROWS_AS(decode_connection_config(bad), ProtocolError);
+  }
+  auto missing = restricted_admin_base22();
+  REQUIRE_THROWS_AS(decode_connection_config(missing), ProtocolError);
+
+  auto noUser = restricted_admin_base22();
+  REQUIRE(noUser[14] == 1);
+  REQUIRE(noUser[15] == 'u');
+  noUser[14] = 0;
+  noUser.erase(noUser.begin() + 15);
+  noUser.push_back(1);
+  REQUIRE_THROWS_AS(decode_connection_config(noUser), ProtocolError);
+
+  auto tlsOnly = restricted_admin_base22();
+  tlsOnly[26] = 2;
+  tlsOnly.push_back(1);
+  REQUIRE_THROWS_AS(decode_connection_config(tlsOnly), ProtocolError);
+
+  auto proxied = settings(0, 0);
+  proxied[1] = 22;
+  proxied[26] = 0;
+  proxied.insert(proxied.end(), {1, 0, 0x1f, 0x90});
+  append_text(proxied, "proxy.example.test");
+  proxied.push_back(2);
+  append_text(proxied, "");
+  proxied.push_back(6);
+  append_be(proxied, 0, 2);
+  proxied.push_back(1);
+  REQUIRE_THROWS_AS(decode_connection_config(proxied), ProtocolError);
+
+  auto future = restricted_admin_base22();
+  future[1] = 23;
+  future.push_back(1);
+  REQUIRE_THROWS_AS(decode_connection_config(future), ProtocolError);
+}
+
+TEST_CASE("Restricted-admin secret validates password and 32-hex NT hash bounds") {
+  const std::string hash = "0123456789abcdef0123456789abcdef";
+  const std::vector<std::uint8_t> hashBytes(hash.begin(), hash.end());
+  REQUIRE(valid_password_hash(hashBytes));
+  REQUIRE_NOTHROW(validate_restricted_admin_secret(2, hashBytes));
+  auto upper = hashBytes;
+  for (auto &c : upper)
+    if (c >= 'a' && c <= 'f') c = static_cast<std::uint8_t>(c - 'a' + 'A');
+  REQUIRE(valid_password_hash(upper));
+  REQUIRE_NOTHROW(validate_restricted_admin_secret(2, upper));
+  auto invalidHash = hashBytes;
+  invalidHash[0] = 'g';
+  REQUIRE_FALSE(valid_password_hash(invalidHash));
+  REQUIRE_THROWS_AS(validate_restricted_admin_secret(2, invalidHash), ProtocolError);
+  REQUIRE_THROWS_AS(validate_restricted_admin_secret(2, std::vector<std::uint8_t>(31, 'a')),
+                    ProtocolError);
+  REQUIRE_THROWS_AS(validate_restricted_admin_secret(2, std::vector<std::uint8_t>(33, 'a')),
+                    ProtocolError);
+  auto nulHash = hashBytes;
+  nulHash[4] = 0;
+  REQUIRE_FALSE(valid_password_hash(nulHash));
+  REQUIRE_THROWS_AS(validate_restricted_admin_secret(2, nulHash), ProtocolError);
+
+  const std::vector<std::uint8_t> password{'s', 'e', 'c', 'r', 'e', 't'};
+  REQUIRE_NOTHROW(validate_restricted_admin_secret(1, password));
+  REQUIRE_THROWS_AS(validate_restricted_admin_secret(1, std::vector<std::uint8_t>{}),
+                    ProtocolError);
+  REQUIRE_THROWS_AS(validate_restricted_admin_secret(1, std::vector<std::uint8_t>(4097, 'a')),
+                    ProtocolError);
+  REQUIRE_THROWS_AS(validate_restricted_admin_secret(0, password), ProtocolError);
+  REQUIRE_THROWS_AS(validate_restricted_admin_secret(3, password), ProtocolError);
+  REQUIRE_THROWS_AS(
+      validate_restricted_admin_secret(1, std::vector<std::uint8_t>{'a', 0, 'b'}),
+      ProtocolError);
+}
+
+TEST_CASE("Gateway secret format bounds same, separate and token credentials") {
+  const std::vector<std::uint8_t> rdp{'r', 'd', 'p'};
+  const auto same = decode_gateway_secret(0, rdp);
+  REQUIRE(std::string(same.rdp.begin(), same.rdp.end()) == "rdp");
+  REQUIRE(same.extra.empty());
+  REQUIRE_THROWS_AS(decode_gateway_secret(0, std::vector<std::uint8_t>{}), ProtocolError);
+  REQUIRE_THROWS_AS(decode_gateway_secret(0, std::vector<std::uint8_t>(4097, 'a')),
+                    ProtocolError);
+
+  auto pair = [](const std::string &rdpPassword, const std::string &extra) {
+    std::vector<std::uint8_t> bytes;
+    append_be(bytes, rdpPassword.size(), 2);
+    append_be(bytes, extra.size(), 2);
+    bytes.insert(bytes.end(), rdpPassword.begin(), rdpPassword.end());
+    bytes.insert(bytes.end(), extra.begin(), extra.end());
+    return bytes;
+  };
+  const auto separate = pair("rdp-secret", "gateway-secret");
+  for (const auto mode : {std::uint8_t{1}, std::uint8_t{2}}) {
+    const auto parts = decode_gateway_secret(mode, separate);
+    REQUIRE(std::string(parts.rdp.begin(), parts.rdp.end()) == "rdp-secret");
+    REQUIRE(std::string(parts.extra.begin(), parts.extra.end()) == "gateway-secret");
+  }
+  REQUIRE_THROWS_AS(decode_gateway_secret(3, separate), ProtocolError);
+  REQUIRE_THROWS_AS(decode_gateway_secret(1, std::vector<std::uint8_t>{}), ProtocolError);
+  REQUIRE_THROWS_AS(decode_gateway_secret(1, std::vector<std::uint8_t>{0, 1, 0, 1}),
+                    ProtocolError);
+  REQUIRE_THROWS_AS(decode_gateway_secret(1, pair("", "gateway-secret")), ProtocolError);
+  REQUIRE_THROWS_AS(decode_gateway_secret(1, pair("rdp", "")), ProtocolError);
+  REQUIRE_THROWS_AS(
+      decode_gateway_secret(1, pair(std::string("rdp\0secret", 10), "gateway")),
+      ProtocolError);
+  REQUIRE_THROWS_AS(decode_gateway_secret(1, pair(std::string(4097, 'a'), "gateway")),
+                    ProtocolError);
+  REQUIRE_THROWS_AS(decode_gateway_secret(1, pair("rdp", std::string(4097, 'a'))),
+                    ProtocolError);
+  auto extraByte = separate;
+  extraByte.push_back(0);
+  REQUIRE_THROWS_AS(decode_gateway_secret(1, extraByte), ProtocolError);
+}
+
 TEST_CASE("Host port CONFIGURE v16 rejects invalid counts, duplicates and malformed fields") {
   REQUIRE_THROWS_AS(decode_connection_config(settings(17, 0)), ProtocolError);
   REQUIRE_THROWS_AS(decode_connection_config(settings(0, 17)), ProtocolError);

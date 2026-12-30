@@ -176,10 +176,14 @@ export class MicrophoneOpusEncoder {
         return;
       }
       const flight = this.#flight;
+      // Chromium/Edge may round the WebCodecs output timestamp down by 1 us
+      // (for example 260000 -> 259999). Validate a bounded ±1 us match and
+      // keep the exact microsecond PTS reserved for the canonical input.
       if (
         this.#encoding ||
         !flight ||
-        chunk.timestamp !== Number(flight.pts) ||
+        !Number.isSafeInteger(chunk.timestamp) ||
+        Math.abs(chunk.timestamp - Number(flight.pts)) > 1 ||
         (chunk.duration !== undefined && chunk.duration !== 20000) ||
         !Number.isInteger(chunk.byteLength) ||
         chunk.byteLength < 2 ||

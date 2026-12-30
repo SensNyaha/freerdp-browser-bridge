@@ -11,6 +11,7 @@ enum class OutputAudioCodec { pcm, opus };
 struct OutputStats {
   std::size_t records = 0, bytes = 0, high_water_bytes = 0;
   std::uint64_t replaced_audio = 0, replaced_cursor = 0, discarded_audio = 0;
+  std::uint64_t replaced_media_dirty = 0;
 };
 // Pure scheduling/storage foundation. Callers must serialize push/take/stats.
 // No pipe writes, waits or worker activation. One consumer preserves take order.
@@ -18,7 +19,7 @@ class OutputQueue {
 public:
   static constexpr std::size_t control_capacity = 64;
   static constexpr std::size_t cache_capacity = ::bridge::printers::rdpdr::maximum_pending_cache_events;
-  static constexpr std::size_t max_records = control_capacity + cache_capacity + 8;
+  static constexpr std::size_t max_records = control_capacity + cache_capacity + 9;
   OutputQueue() = default;
   ~OutputQueue() { discard_all(); }
   explicit OutputQueue(OutputAudioCodec codec);
@@ -37,7 +38,7 @@ private:
   std::size_t head_ = 0, count_ = 0;
   std::array<std::optional<Packet>, cache_capacity> cache_{};
   std::size_t cache_head_ = 0, cache_count_ = 0;
-  std::optional<Packet> audio_config_, audio_pcm_, cursor_shape_, cursor_meta_, video_;
+  std::optional<Packet> audio_config_, audio_pcm_, cursor_shape_, cursor_meta_, media_dirty_, video_;
   std::optional<Packet> clipboard_state_, clipboard_result_;
   std::optional<Packet> file_result_;
   std::optional<clipboard::State> clipboard_observed_;

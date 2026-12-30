@@ -19,33 +19,34 @@ The bridge must never present `browser` as a generic physical-device origin unle
 Linux container deployment opt-ins are described in the
 [device mapping reference](docs/CONTAINER_DEVICE_MAPPINGS.md). That reference
 does not enable the capability model or satisfy device integration. Public
-0.7.0 rejects USB, serial, parallel, smartcard and host-printer selections.
+0.8.0 rejects USB, serial, parallel, smartcard and host-printer selections.
 Unreleased worker support and its remaining gates are tracked below.
 
-Release **0.7.0** supplies the bounded bridge-host inventory through the private
-worker/SDK, all four adapters and the standalone operator command, with matching
-TypeScript/C++ [binary codecs](PROTOCOL.md#host-device-inventory-grammar-in-development).
+Public **0.8.0** includes the bounded bridge-host inventory supplied since 0.7.0
+through the private worker/SDK, all four adapters and the standalone operator
+command, with matching TypeScript/C++ [binary codecs](PROTOCOL.md#host-device-inventory-grammar-in-development).
 Exact public npm and installer acceptance passes separately from source tests.
 Inventory has no HTTP route and does not enable physical redirection.
-[Public release identities and limits](docs/RELEASE_0_7_0.md#public-delivery).
+[Current release identities and limits](docs/RELEASE_0_8_0.md#public-delivery),
+[0.7.0 delivery](docs/RELEASE_0_7_0.md#public-delivery).
 Earlier source/compiler/backend checkpoints below retain their original scope.
 
 <a id="host-inventory-in-the-development-branch"></a>
 
-### Host inventory in 0.7.0
+### Host inventory in 0.7.0 and later
 
 `discoverHostDevices(workerOptions, { classes, maxDevices })` is an opt-in
 trusted-host SDK operation. Classes are `printers`, `smartcards`, `serial`,
 `parallel` and `usb`; the global count is 1..128. Use a dedicated private runtime
-root under the service account and the matching 0.7.0 native runtime. Published
-0.6.0 lacks this RPC; the 0.7.0 SDK refuses a 0.6.0 worker with
+root under the service account and the matching native runtime. Published
+0.6.0 lacks this RPC; the 0.7.0+ SDK refuses a 0.6.0 worker with
 `DEVICE_INVENTORY_NOT_IMPLEMENTED`. Do not expose
 the function as an unrestricted browser/API endpoint or log its device names.
 Every returned device has `origin: 'bridge-host'`; inventory IDs are metadata,
 not authorizations and not stable across reconnect/reboot.
 
 The same function and `HostInventoryRequest` / `HostInventoryReport` types are
-also exported from each 0.7.0 adapter package. For example,
+also exported from each adapter package since 0.7.0. For example,
 trusted application startup/diagnostics can use the published Express API:
 
 ```ts
@@ -220,8 +221,8 @@ above, this accepts the Stage 8 capability-inventory source feature for merge.
 Local `build/current-validation/device-inventory-source-acceptance.json` binds
 the source files, retained logs and terminal job results. It does not accept
 physical redirection, final versioned npm/standalone bytes or publication.
-Those delivery checks proceed separately in `release/0.7.0`; public stable
-remains 0.6.0 until exact delivery is verified.
+Those delivery checks proceeded separately in `release/0.7.0`; at that
+checkpoint public stable remained 0.6.0 until exact delivery was verified.
 
 ## 2. Drives / `thinclient_drives`
 
@@ -239,6 +240,43 @@ Security controls:
 - quotas per session;
 - upload temporary name + atomic rename;
 - malware scanning hook optional, not built into core.
+
+### Policy-gated host drive / flash volume (driver-free RDPDR)
+
+For mstsc-style flash-drive redirection without installing a host USB driver,
+the trusted deployment can bind up to 8 aliases to existing host directories or
+removable-volume roots through `SessionManagerOptions.hostDrives.allow`
+(`{ name, path, readOnly? }`). Session JSON selects only
+`redirection.drives: [{ name, source: { kind: 'host-drive' }, readOnly? }]`;
+host paths and session `host-path` sources are refused. The native backend
+opens the selected root directly and performs bounded handle-relative
+traversal/reparse refusal, CRUD, listing, rename, metadata and volume queries
+while enforcing read-only policy. Paths travel only through private CONFIGURE
+schema 24 and never enter FreeRDP settings, argv, environment, snapshots, logs,
+errors or metrics. The existing guarded RDPDR provider exposes the alias as a
+redirected drive; no URBDRC device or WinUSB driver is involved. Windows drive
+roots such as `E:\`, Windows folders and Linux absolute roots are accepted;
+symlink/junction roots are refused. The live Windows Server 2022 profile in
+[Iteration 550](docs/ITERATION_550.md) verifies remote CRUD, host visibility,
+read-only denial, missing-path refusal and cleanup through RDPDR schema 24.
+[Iteration 551](docs/ITERATION_551.md) verifies the same path on an actual
+physical removable NTFS flash volume root on Windows, and
+[Iteration 552](docs/ITERATION_552.md) verifies the GCC 8.3 linked worker build
+plus live Astra Linux 1.7.5 framed-pipe host-drive CRUD/read-only behavior over
+RDPDR. [Iteration 553](docs/ITERATION_553.md) verifies physical flash removal
+and same-port reinsertion during an active session: transient volume errors no
+longer terminate RDPDR or drop the RDP connection, and only the identical
+volume/root identity is safely reopened and resumes in-session access.
+Audit hardening in Iteration 554 adds HELLO extension schema 2 `hostDrives`
+capability gating (so older schema-22 workers are refused before CONFIGURE),
+path/alias validation parity, bounded directory continuation and cache pruning,
+identity-aware record replacement, rollback on failed creation, non-terminal
+metadata error mapping, handle-based volume queries, preserve-time handling and
+the corresponding native/wire/unit regression coverage. Iteration 555 closes
+the remaining edge hardening: 64-bit wire test accumulation (no shift UB),
+two-phase directory cache refresh reclaiming stale entries before allocating
+new ones at the record limit, retained-state reporting on failed creation
+rollback, and explicit I/O failure when timestamp restoration fails.
 
 ## 3. Clipboard
 
@@ -283,7 +321,7 @@ implementation must check actual backend results and retain bounded lifecycle
 ownership. At this CUPS transport checkpoint, RDPDR admission accepted only
 managed drives; the subsequent checked provider work is recorded below. Printer
 support must preserve its preallocation, synchronous dispatch and terminal-release
-guards. Public 0.7.0 still advertises no physical printer redirection.
+guards. Public 0.8.0 still advertises no physical printer redirection.
 
 The native job core in `native/printers/jobs.*` now supplies a fixed 16-slot
 ownership table. It reserves a slot before backend open, binds each opaque
@@ -367,8 +405,9 @@ RDPDR print request, opens no CUPS socket and submits no job. This is worker
 handoff evidence only; it does not accept CUPS spooling, actual Astra/RED OS
 printing, Winspool spooling, shared RDPDR job admission/resource accounting or
 Windows generic-driver compatibility. Those gates remain required before
-advertising host-printer redirection. Product manifests remain at 0.7.0 while
-this feature is unreleased.
+advertising host-printer redirection. Product manifests remain at 0.8.0 while
+this feature stays experimental/private, unreleased and outside accepted 0.8.0
+claims.
 
 The IPP codec passes 113 assertions / 5 cases on MSVC, GCC 8.3 and Clang 19
 ASan/UBSan. Windows CTest passes 27/27 foundation and 44/44 linked tests. The
@@ -428,7 +467,7 @@ and constructs it only after strict peer verification and the private cache
 setup request. Its helper path is fixed to the `rdp-print-broker.exe` sibling
 of the worker; no session or peer value selects an executable. CMake install
 places both binaries in the same `bin` directory. This source-install result
-does not modify the published 0.7.0 packages or accept packaged printer support.
+does not modify the published packages or accept packaged printer support.
 The private `printerCacheControl` flag does not advertise physical printing.
 The worker binds this backend to the shared RDPDR registration, but no
 connected-server print IRP or actual Windows spool job has passed; public
@@ -862,8 +901,43 @@ worker builds with linked CTest 49/49. This is resource observation and policy
 plumbing only. It submits no print job and proves no successful Winspool/CUPS
 spooling. [Iteration 461](docs/ITERATION_461.md) records GCC 8.3 linked
 component tests. Real Astra/RED OS printer jobs, Windows generic-driver
-acceptance and all physical printer gates remain open. Public product version remains 0.7.0 and printer support remains
-unadvertised.
+acceptance and all physical printer gates remain open. Public product version is 0.8.0 and printer support remains experimental/unreleased and unadvertised.
+
+#### Live CUPS/Winspool spool acceptance (Iteration 543)
+
+[Iteration 543](docs/ITERATION_543.md) closes **PRINT-03**, **PRINT-04** and
+**PRINT-05** for the named virtual-queue/live profiles while keeping
+**PRINT-06** physical printers and **PRINT-07** Windows Server generic-driver
+profiles open.
+
+- **PRINT-03:** Astra Linux 1.7.5 and RED OS 7.3 staged Linux-linked workers
+  printed a fixed remote document through the temporary `BridgePrint03` raw
+  CUPS queue. Both captured a 54,798-byte one-page `%PDF-1.7` whose extracted
+  text exactly matched the fixed document. Queue removal, `cupsd`
+  freeze/2 s timeout and active-job cancellation produced no capture, kept the
+  session connected, bounded retained/uncertain accounting and left empty
+  runtimes.
+- **PRINT-04:** Windows 10 host Winspool used a temporary `BridgePrint04`
+  queue with the installed generic `Generic / Text Only` driver and a
+  file-backed local port. The remote `WinOffice` job produced a 54,800-byte
+  one-page PDF with exact fixed text, zero active/retained jobs after
+  completion and `chargedBytes=54800`; broker start/stop was observed through
+  host PID monitoring. Missing-queue and queue-removed-after-connect
+  scenarios captured no bytes and kept the session connected without orphan
+  worker/broker/runtime state.
+- **PRINT-05:** Local Winspool actual process/Job Object controls (30/30) and
+  native printer/spool suites cover bounded slots, partial/false IO,
+  finish/close failures, hangs, crash, slow cleanup, stalled launch and
+  parent-death custody. Live Windows 10 Winspool scenarios cover cancel
+  before/during/after spooling, RDP disconnect, hard-kill worker and
+  hard-kill helper during active spooling (helper retired/joined with bounded
+  active=1/uncertain=1 and 65,536 charged bytes), no orphan job/process/runtime
+  and a live Astra XRDP sibling session remaining connected while the printer
+  worker was killed.
+
+These results are limited to the named virtual queues, remote `Microsoft Print
+To PDF` driver, Windows 10 and Linux lab profiles. Physical printer/vendor
+behavior and the Windows Server generic-driver matrix remain separate gates.
 
 ### Mode B: browser spool
 

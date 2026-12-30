@@ -1,4 +1,4 @@
-# Установка и обслуживание standalone 0.7.0
+# Установка и обслуживание standalone 0.8.0
 
 Для интеграции Java/Python/Go/.NET backend, VM-портала или внутреннего web-портала
 bridge устанавливается отдельной службой. Подробные сценарии, JWT/API и
@@ -6,33 +6,34 @@ bridge устанавливается отдельной службой. Под�
 
 ## Выбор и проверка файла
 
-Скачайте файлы из [Release v0.7.0](https://github.com/SensNyaha/freerdp-browser-bridge/releases/tag/v0.7.0).
+Скачайте файлы из [Release v0.8.0](https://github.com/SensNyaha/freerdp-browser-bridge/releases/tag/v0.8.0).
 Все дистрибутивы содержат приватный Node.js и native runtime: системные npm,
 FreeRDP и компилятор для запуска не требуются.
 
 | Хост | Файл | Режим |
 | --- | --- | --- |
-| Windows x64 | `freerdp-bridge-0.7.0-win32-x64.msi` | Автоматическая Windows-служба |
-| Windows x64 | `freerdp-bridge-0.7.0-win32-x64.zip` | Запуск обычным пользователем |
-| Linux x64/glibc, DEB | `freerdp-bridge_0.7.0_amd64.deb` | systemd-служба |
-| Linux x64/glibc, RPM | `freerdp-bridge-0.7.0-1.x86_64.rpm` | systemd-служба |
-| Linux x64/glibc | `freerdp-bridge-0.7.0-linux-x64-gnu.tar.gz` | Запуск обычным пользователем |
+| Windows x64 | `freerdp-bridge-0.8.0-win32-x64.msi` | Автоматическая Windows-служба |
+| Windows x64 | `freerdp-bridge-0.8.0-win32-x64.zip` | Запуск обычным пользователем |
+| Linux x64/glibc, DEB | `freerdp-bridge_0.8.0_amd64.deb` | systemd-служба |
+| Linux x64/glibc, RPM | `freerdp-bridge-0.8.0-1.x86_64.rpm` | systemd-служба |
+| Linux x64/glibc | `freerdp-bridge-0.8.0-linux-x64-gnu.tar.gz` | Запуск обычным пользователем |
 
-Сверьте SHA-256 скачанного файла с `freerdp-bridge-0.7.0-standalone-SHA256SUMS.txt`
-и таблицей [финальной приёмки](RELEASE_0_6_0.md#public-delivery). Сохраните source companions и
+Сверьте SHA-256 скачанного файла с `freerdp-bridge-0.8.0-standalone-SHA256SUMS.txt`
+и таблицей [финальной приёмки](RELEASE_0_8_0.md#public-delivery). Сохраните source companions и
 notices вместе с дистрибутивом. Для проверки файла:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\freerdp-bridge-0.7.0-win32-x64.msi
+Get-FileHash -Algorithm SHA256 .\freerdp-bridge-0.8.0-win32-x64.msi
 ```
 
 ```sh
-sha256sum freerdp-bridge_0.7.0_amd64.deb
+sha256sum freerdp-bridge_0.8.0_amd64.deb
 ```
 
-Автоматическая проверка установщиков пройдена на Windows Server 2025 и Ubuntu
-24.04; финальный DEB/RPM дополнительно проверен на Astra 1.7.5 и RED OS 7.3.
-Произвольные ОС/security profiles, macOS, ARM и musl этим не принимаются.
+Автоматическая проверка финальных установщиков 0.8.0 пройдена на Windows Server
+2025 и Ubuntu 24.04; финальные public DEB/RPM 0.8.0 также проверены на Astra
+1.7.5 и RED OS 7.3. Произвольные ОС/security profiles, macOS, ARM и musl этим не
+принимаются.
 
 ## Windows MSI
 
@@ -63,10 +64,10 @@ Get-Service FreeRDPBridge
 
 ```sh
 # Astra/Debian-подобный хост, выбран DEB:
-sudo dpkg -i ./freerdp-bridge_0.7.0_amd64.deb
+sudo dpkg -i ./freerdp-bridge_0.8.0_amd64.deb
 
 # RED OS/RPM-хост, выбран RPM:
-sudo rpm -Uvh ./freerdp-bridge-0.7.0-1.x86_64.rpm
+sudo rpm -Uvh ./freerdp-bridge-0.8.0-1.x86_64.rpm
 ```
 
 Не отключайте проверки зависимостей: при ошибке установщика сначала устраните
@@ -126,7 +127,9 @@ launcher — в [portable README](../packaging/standalone/portable/README.md).
 завершите пользовательские подключения и сохраните свою публичную конфигурацию.
 Устанавливайте новую проверенную согласованную версию выбранным package manager
 или MSI; portable заменяйте целиком при остановленном процессе. Переход
-0.6.0 → 0.7.0 проверен; предыдущий 0.5.0 → 0.6.0 сохраняет [свою приёмку](RELEASE_0_6_0.md#public-delivery).
+0.7.0 → 0.8.0 проверен на hosted Windows Server 2025/Ubuntu 24.04 и на Astra
+1.7.5/RED OS 7.3 для финальных public файлов; предыдущий 0.6.0 → 0.7.0 сохраняет
+[свою приёмку](RELEASE_0_7_0.md#public-delivery).
 Произвольный downgrade не является принятой процедурой.
 
 MSI/DEB сохраняют публичную конфигурацию при обычном удалении. RPM может оставить

@@ -46,6 +46,10 @@ test('trusted worker scope / simulated issuer: canonical direct DNS/IP and effec
     baseline,
   );
   assert.equal(
+    scope({ ...config(), gateway: { enabled: false } }).key,
+    baseline,
+  );
+  assert.equal(
     scope({
       ...config(),
       target: { host: 'owned.example', serverName: 'owned.example' },
@@ -102,10 +106,28 @@ test('trusted worker scope / simulated issuer: account, route, trust and certifi
     { ...config(), security: { tlsSecurityLevel: 3 } },
     {
       ...config(),
+      auth: { ...config().auth, mode: 'restricted-admin' },
+    },
+    {
+      ...config(),
       target: { host: 'owned.example', serverName: 'other.example' },
     },
   ];
   for (const value of variants) assert.notEqual(scope(value).key, baseline);
+  let restrictedReads = 0;
+  const restricted = config();
+  restricted.auth = {
+    ...restricted.auth,
+    mode: 'restricted-admin',
+  };
+  Object.defineProperty(restricted.auth, 'passwordHash', {
+    get() {
+      restrictedReads++;
+      throw new Error('PRIVATE-PASSWORD-HASH');
+    },
+  });
+  assert.notEqual(scope(restricted).key, baseline);
+  assert.equal(restrictedReads, 0);
   for (const host of [
     'owned.example/path',
     'owned.example:3389',
@@ -220,7 +242,14 @@ test('trusted worker scope / simulated issuer: invalid metadata/phase is content
       ...config(),
       target: { host: 'owned.example', serverName: 'x'.repeat(254) },
     },
-    { ...config(), gateway: { enabled: false } },
+    {
+      ...config(),
+      gateway: {
+        enabled: true,
+        host: 'gateway.example.test',
+        useSameCredentials: true,
+      },
+    },
   ]) {
     const worker = {},
       owner = new WorkerPeerScope(worker);

@@ -75,7 +75,8 @@ enum class Kind : std::uint16_t {
   connect_with_port_audit = 66,
   host_port_activity = 67,
   connect_with_port_audit_v2 = 68,
-  host_port_activity_v2 = 69
+  host_port_activity_v2 = 69,
+  media_dirty = 70
 };
 constexpr std::size_t max_jpeg_bytes = 8 * 1024 * 1024;
 constexpr std::size_t frame_metadata_bytes = 24;

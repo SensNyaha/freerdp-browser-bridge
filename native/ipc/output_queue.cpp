@@ -157,6 +157,12 @@ EnqueueStatus OutputQueue::push(Kind kind, std::uint64_t request_id,
       if (clipboard_result_)
         return EnqueueStatus::full;
       clipboard_result_ = Packet{kind, request_id, {bytes.begin(), bytes.end()}};
+    } else if (kind == Kind::media_dirty) {
+      if (!read_be(bytes.first(8)))
+        return EnqueueStatus::invalid;
+      if (media_dirty_)
+        increment(stats_.replaced_media_dirty);
+      media_dirty_ = Packet{kind, 0, {bytes.begin(), bytes.end()}};
     } else if (kind == Kind::frame || kind == Kind::frame_avc) {
       if (video_)
         return EnqueueStatus::full; // Correlated captures must not be silently replaced.
@@ -265,8 +271,8 @@ std::optional<Packet> OutputQueue::take() {
     result = std::move(cache_[cache_head_]);cache_[cache_head_].reset();
     cache_head_ = (cache_head_ + 1) % cache_capacity;--cache_count_;
   } else {
-    for (auto *slot : {&audio_pcm_, &clipboard_result_,
-                       &file_result_, &cursor_shape_, &cursor_meta_, &video_}) {
+    for (auto *slot : {&audio_pcm_, &clipboard_result_, &file_result_, &cursor_shape_,
+                       &cursor_meta_, &media_dirty_, &video_}) {
       if (*slot) {
         result = std::move(*slot);
         slot->reset();
@@ -300,6 +306,7 @@ void OutputQueue::discard_all() noexcept {
   cache_head_ = cache_count_ = 0;
   cursor_shape_.reset();
   cursor_meta_.reset();
+  media_dirty_.reset();
   video_.reset();
   clipboard_state_.reset();
   clipboard_result_.reset();
@@ -323,7 +330,7 @@ void OutputQueue::refresh() noexcept {
     add(slot);
   for (const auto &slot : cache_) add(slot);
   for (const auto *slot : {&clipboard_state_, &audio_config_, &audio_pcm_, &clipboard_result_,
-                           &file_result_, &cursor_shape_, &cursor_meta_, &video_})
+                           &file_result_, &cursor_shape_, &cursor_meta_, &media_dirty_, &video_})
     add(*slot);
   if (stats_.bytes > stats_.high_water_bytes)
     stats_.high_water_bytes = stats_.bytes;

@@ -34,7 +34,8 @@ class AudinDvcGate {
   AudinChannelPhase phase_ = AudinChannelPhase::closed;
   std::optional<AudinPdu> pending_;
   std::array<std::uint16_t, AudinIngress::max_formats> channels_{};
-  std::uint32_t index_ = 0, frames_ = 0;
+  std::array<std::uint32_t, AudinIngress::max_formats> rates_{};
+  std::uint32_t index_ = 0, frames_ = 0, rate_ = 48000;
   std::size_t data_bytes_ = 0;
   unsigned reply_ = 0;
   UINT close_result_ = CHANNEL_RC_OK, last_error_ = CHANNEL_RC_OK;

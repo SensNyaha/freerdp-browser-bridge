@@ -66,3 +66,11 @@ provider selection. Same-plugin DVC reopening, cadence/resource scheduling,
 worker/IPC/control/browser permission/capture/Opus input and actual microphone /
 LAN/platform acceptance remain retained requirements. No wire or capability
 change is claimed by this callback-only foundation.
+
+## Current update - iteration 546 (44.1 kHz rate tracking)
+
+The guarded DVC now retains the sample rate of each filtered Formats entry and
+selects it on accepted Open/Format Change, so the source format, payload size
+and cadence agree at either 48 kHz or 44.1 kHz. Live named Windows Server 2022
+negotiation and remote recorder evidence is in
+[Iteration 546](ITERATION_546.md).

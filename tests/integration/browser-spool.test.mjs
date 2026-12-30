@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import { Writable } from 'node:stream';
-import { mkdtemp, rmdir } from 'node:fs/promises';
+import { mkdtemp, readdir, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createSessionServer } from '../../apps/bridge-api/dist/session-server.js';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +15,7 @@ import {
   NativeSessionWorker,
   WorkerProcess,
 } from '../../packages/node-bridge/dist/index.js';
+import { cursorState } from '../fixtures/cursor.mjs';
 import { FakeSessionWorker, eventually } from '../fixtures/session-worker.mjs';
 const { WebSocket } = createRequire(
   new URL('../../apps/bridge-api/package.json', import.meta.url),
@@ -301,4 +303,253 @@ test('framed spool IPC joins preparation, verified setup, notice, download and d
     await rmdir(root);
   }
   assert.deepEqual(exit, { code: 0, signal: null });
+});
+
+test('spool selection refuses missing worker seams before start without host-print fallback', async () => {
+  for (const missing of [
+    'bindHostPrinterCache',
+    'onPrinterJob',
+    'fileCommand',
+  ]) {
+    const worker = new FakeSessionWorker();
+    let bound;
+    worker.bindHostPrinterCache = (binding) => {
+      bound = binding;
+    };
+    worker.onPrinterJob = () => () => {};
+    worker.fileCommand = async () => {
+      throw new Error('File command must not run');
+    };
+    delete worker[missing];
+    const manager = new SessionManager({
+      browserSpool: policy,
+      hostPrinters: {
+        allow: [{ name: 'Virtual', queue: 'PRIVATE-HOST', driver: 'Generic' }],
+      },
+      workerFactory: () => worker,
+    });
+    try {
+      assert.throws(() => manager.create(config, owner, '127.0.0.1'), {
+        code: 'RDP_SETTING_NOT_IMPLEMENTED',
+      });
+      assert.equal(worker.started, 0);
+      assert.equal(worker.terminated, 1);
+      assert.equal(worker.closed, 0);
+      assert.equal(bound, undefined);
+    } finally {
+      await manager.shutdown();
+    }
+  }
+});
+
+test('synthetic older worker lacking browserSpool extension refuses before prepare or connect and cleans runtime', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-spool-noext-'));
+  const workerPath = resolve(
+    process.env.BRIDGE_TEST_BINARY_DIR ?? 'build/foundation',
+    'rdp-worker' + (process.platform === 'win32' ? '.exe' : ''),
+  );
+  const script = fileURLToPath(
+    new URL('../fixtures/printer-cache-worker.mjs', import.meta.url),
+  );
+  let exit, observed;
+  class Peer extends WorkerProcess {
+    spawnWorker(cwd, env) {
+      const child = spawn(process.execPath, [script, 'no-spool'], {
+        cwd,
+        env,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      child.once('close', (code, signal) => {
+        exit = { code, signal };
+      });
+      return child;
+    }
+  }
+  class Adapter extends NativeSessionWorker {
+    createWorkerProcess(options) {
+      observed = new Peer(options);
+      return observed;
+    }
+  }
+  const manager = new SessionManager({
+    browserSpool: policy,
+    hostPrinters: {
+      allow: [{ name: 'Virtual', queue: 'PRIVATE-HOST', driver: 'Generic' }],
+    },
+    workerFactory: (limits) =>
+      new Adapter(
+        { runtimeRoot: root, workerPath, ipcTransport: 'framed-pipes' },
+        limits,
+      ),
+  });
+  const notices = [];
+  manager.on('event', (event) => {
+    if (event.type === 'printer.job.ready') notices.push(event);
+  });
+  try {
+    const created = manager.create(
+      {
+        ...config,
+        auth: { username: 'synthetic', password: 'owned-fixture-only' },
+        security: { protocol: 'tls' },
+      },
+      owner,
+      '127.0.0.1',
+    );
+    await eventually(
+      () => manager.get(created.sessionId, owner).state === 'failed',
+      8000,
+    );
+    assert.equal(
+      manager.get(created.sessionId, owner).error.code,
+      'RDP_SETTING_NOT_IMPLEMENTED',
+    );
+    assert.equal(observed.build.capabilities.fileService, true);
+    assert.equal(observed.build.capabilities.printerCacheControl, true);
+    assert.equal(observed.build.capabilities.browserSpool, undefined);
+    assert.deepEqual(notices, []);
+    await assert.rejects(
+      () => manager.downloadPrintJob(created.sessionId, owner, 'a'.repeat(32)),
+      { code: 'FILE_NOT_FOUND' },
+    );
+  } finally {
+    await manager.shutdown();
+  }
+  assert.deepEqual(exit, { code: 0, signal: null });
+  assert.deepEqual(await readdir(root), []);
+  await rmdir(root);
+});
+
+test('blocked control backpressure terminates the slow socket and retains one downloadable job without duplicate notice (fake worker)', async () => {
+  const workers = [];
+  const root = await mkdtemp(join(tmpdir(), 'bridge-spool-control-'));
+  const origin = 'https://spool.example.test';
+  const server = await createSessionServer({
+    worker: {
+      runtimeRoot: root,
+      workerPath: resolve(
+        process.env.BRIDGE_TEST_BINARY_DIR ?? 'build/foundation',
+        'rdp-worker' + (process.platform === 'win32' ? '.exe' : ''),
+      ),
+    },
+    sessions: {
+      browserSpool: policy,
+      workerFactory: () => {
+        const worker = new Printer();
+        workers.push(worker);
+        return worker;
+      },
+    },
+    allowedOrigins: [origin],
+    authenticate: () => owner,
+    logDestination: new Writable({
+      write(_chunk, _encoding, done) {
+        done();
+      },
+    }),
+  });
+  let blocked, fresh;
+  try {
+    await server.listen({ host: '127.0.0.1', port: 0 });
+    const base = 'http://127.0.0.1:' + server.server.address().port;
+    const created = await server.inject({
+      method: 'POST',
+      url: '/v1/sessions',
+      payload: config,
+    });
+    assert.equal(created.statusCode, 202);
+    const { sessionId, attach } = created.json();
+    await eventually(() => workers[0]?.started === 1);
+    const open = (token) => {
+      const socket = new WebSocket(
+        base.replace('http:', 'ws:') +
+          `/v1/sessions/${sessionId}/control?token=${token}`,
+        ['freerdp-bridge-v1'],
+        { origin },
+      );
+      socket.on('error', () => {});
+      return socket;
+    };
+    blocked = open(attach.control.token);
+    const blockedMessages = [];
+    blocked.on('message', (bytes) =>
+      blockedMessages.push(JSON.parse(bytes.toString())),
+    );
+    await once(blocked, 'open');
+    blocked._socket.pause();
+    let close;
+    blocked.once('close', (code) => {
+      close = code;
+    });
+    for (let i = 0; i < 8000 && close === undefined; ++i)
+      workers[0].emit(
+        'cursor',
+        cursorState({
+          revision: BigInt(i + 1),
+          x: i % 600,
+          y: i % 400,
+        }),
+      );
+    await delay(100);
+    if (close === undefined) blocked._socket.resume();
+    await eventually(() => close !== undefined, 5000);
+    assert.equal(close, 1006);
+    assert.equal(
+      blockedMessages.some((message) => message.type === 'printer.job.ready'),
+      false,
+    );
+    await delay(100);
+    workers[0].emit('job', job);
+    const path = `/v1/sessions/${sessionId}`;
+    const url = path + '/print-jobs';
+    const listed = await server.inject({ url });
+    assert.equal(listed.statusCode, 200);
+    assert.deepEqual(listed.json(), {
+      jobs: [{ jobId: listed.json().jobs[0].jobId, size: body.length }],
+    });
+    assert.match(listed.json().jobs[0].jobId, /^[a-f0-9]{32}$/);
+    const tokenReply = await server.inject({
+      method: 'POST',
+      url: path + '/attach-token',
+      payload: { channel: 'control' },
+    });
+    assert.equal(tokenReply.statusCode, 200);
+    fresh = open(tokenReply.json().token);
+    const freshMessages = [];
+    fresh.on('message', (bytes) =>
+      freshMessages.push(JSON.parse(bytes.toString())),
+    );
+    await once(fresh, 'open');
+    await eventually(
+      () =>
+        freshMessages.some(
+          (message) =>
+            message.type === 'session.state' &&
+            message.data.state === 'connected',
+        ),
+      3000,
+    );
+    await delay(250);
+    assert.equal(
+      freshMessages.some((message) => message.type === 'printer.job.ready'),
+      false,
+    );
+    assert.deepEqual(workers[0].commands, []);
+    const downloaded = await server.inject({
+      url: url + '/' + listed.json().jobs[0].jobId,
+    });
+    assert.equal(downloaded.statusCode, 200);
+    assert.deepEqual(downloaded.rawPayload, body);
+    assert.deepEqual(workers[0].commands, [
+      'open-spool',
+      'read',
+      'close-download',
+    ]);
+  } finally {
+    blocked?.terminate();
+    fresh?.terminate();
+    await server.close();
+    await rmdir(root);
+  }
 });

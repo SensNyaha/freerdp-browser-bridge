@@ -8,6 +8,13 @@ const projectRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 if (resolve('.') !== projectRoot)
   throw new Error('Run the bundled build from the repository root');
 
+const arguments_ = process.argv.slice(2);
+if (
+  arguments_.some((value) => value !== '--smoke') ||
+  new Set(arguments_).size !== arguments_.length
+)
+  throw new Error('Expected optional --smoke');
+const smoke = arguments_.includes('--smoke');
 const windows = process.platform === 'win32';
 const triplet = windows ? 'x64-windows-bundled' : 'x64-linux-bundled';
 const prefix = resolve('.deps/installed', triplet);
@@ -40,40 +47,54 @@ run('cmake', [
   '-DCMAKE_INSTALL_RPATH=$ORIGIN/../lib;$ORIGIN',
   '-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF',
 ]);
-run('cmake', ['--build', 'build/bundled', '--parallel', '8']);
-run('ctest', ['--test-dir', 'build/bundled', '--output-on-failure']);
-// This fixed staging path is inside the project's build directory; never carry old DLLs forward.
-const stage = resolve('build/native-stage');
-if (!stage.startsWith(resolve('build') + (windows ? '\\' : '/')))
-  throw new Error('Invalid native staging directory');
-rmSync(stage, { recursive: true, force: true });
-run('cmake', ['--install', 'build/bundled', '--prefix', stage]);
-// A vcpkg binary-cache hit does not download upstream source tarballs.
-// Keep the source companion mandatory and prepare its pinned bytes explicitly.
-run(process.execPath, [
-  '--use-system-ca',
-  'scripts/fetch-native-package-sources.mjs',
-  stage,
-]);
-if (process.platform === 'linux')
-  run(process.execPath, ['scripts/verify-linux-runtime.mjs', stage]);
-run('cpack', [
-  '--config',
-  'build/bundled/CPackConfig.cmake',
-  '-G',
-  windows ? 'ZIP' : 'TGZ',
-  '-B',
-  resolve('build/packages'),
-]);
-for (const name of readdirSync(resolve('build/packages'))) {
-  if (
-    !name.startsWith('freerdp-bridge-native-') ||
-    !/\.(zip|tar\.gz)$/.test(name)
-  )
-    continue;
-  const archive = resolve('build/packages', name);
-  const checksum = createHash('sha256')
-    .update(readFileSync(archive))
-    .digest('hex');
-  writeFileSync(archive + '.sha256', `${checksum}  ${name}\n`);
+if (smoke) {
+  const targets = windows
+    ? ['rdp-worker', 'rdp-runtime-directory']
+    : ['rdp-worker'];
+  run('cmake', [
+    '--build',
+    'build/bundled',
+    '--parallel',
+    '8',
+    '--target',
+    ...targets,
+  ]);
+} else {
+  run('cmake', ['--build', 'build/bundled', '--parallel', '8']);
+  run('ctest', ['--test-dir', 'build/bundled', '--output-on-failure']);
+  // This fixed staging path is inside the project's build directory; never carry old DLLs forward.
+  const stage = resolve('build/native-stage');
+  if (!stage.startsWith(resolve('build') + (windows ? '\\' : '/')))
+    throw new Error('Invalid native staging directory');
+  rmSync(stage, { recursive: true, force: true });
+  run('cmake', ['--install', 'build/bundled', '--prefix', stage]);
+  // A vcpkg binary-cache hit does not download upstream source tarballs.
+  // Keep the source companion mandatory and prepare its pinned bytes explicitly.
+  run(process.execPath, [
+    '--use-system-ca',
+    'scripts/fetch-native-package-sources.mjs',
+    stage,
+  ]);
+  if (process.platform === 'linux')
+    run(process.execPath, ['scripts/verify-linux-runtime.mjs', stage]);
+  run('cpack', [
+    '--config',
+    'build/bundled/CPackConfig.cmake',
+    '-G',
+    windows ? 'ZIP' : 'TGZ',
+    '-B',
+    resolve('build/packages'),
+  ]);
+  for (const name of readdirSync(resolve('build/packages'))) {
+    if (
+      !name.startsWith('freerdp-bridge-native-') ||
+      !/\.(zip|tar\.gz)$/.test(name)
+    )
+      continue;
+    const archive = resolve('build/packages', name);
+    const checksum = createHash('sha256')
+      .update(readFileSync(archive))
+      .digest('hex');
+    writeFileSync(archive + '.sha256', `${checksum}  ${name}\n`);
+  }
 }

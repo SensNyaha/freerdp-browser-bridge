@@ -20,6 +20,7 @@
 #include <aclapi.h>
 #include <array>
 #include <windows.h>
+#include <fileapi.h>
 #include <winternl.h>
 #include "windows_rename.hpp"
 #else
@@ -29,6 +30,7 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 #endif
 
@@ -93,6 +95,10 @@ Status os_error(DWORD error) noexcept {
   case ERROR_DISK_QUOTA_EXCEEDED:
     return Status::disk_full;
   case ERROR_NOT_SUPPORTED:
+  case ERROR_DEVICE_NOT_CONNECTED:
+  case ERROR_NOT_READY:
+  case ERROR_NO_MEDIA_IN_DRIVE:
+  case ERROR_INVALID_HANDLE:
     return Status::unavailable;
   default:
     return Status::io;
@@ -111,7 +117,8 @@ std::wstring wide(std::string_view name) {
 }
 std::pair<Status, Handle> open_handle(HANDLE parent, std::wstring_view name, bool directory,
                                       OpenMode mode, bool root = false, bool mutation = false,
-                                      PSECURITY_DESCRIPTOR security = nullptr) {
+                                      PSECURITY_DESCRIPTOR security = nullptr,
+                                      bool write_attributes = false) {
   if (name.empty() || name.size() > 32760)
     return {Status::invalid, Handle{}};
   UNICODE_STRING text{};
@@ -128,8 +135,10 @@ std::pair<Status, Handle> open_handle(HANDLE parent, std::wstring_view name, boo
   HANDLE result = INVALID_HANDLE_VALUE;
   const ACCESS_MASK access =
       SYNCHRONIZE | FILE_READ_ATTRIBUTES | (mutation ? DELETE : 0) | (root ? READ_CONTROL : 0) |
+      (write_attributes ? FILE_WRITE_ATTRIBUTES : 0) |
       (directory ? FILE_LIST_DIRECTORY | FILE_TRAVERSE
-                 : FILE_READ_DATA | (mode == OpenMode::read ? 0 : FILE_WRITE_DATA));
+                 : FILE_READ_DATA |
+                       (mode == OpenMode::read ? 0 : (FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES)));
   const auto status = NtCreateFile(&result, access, &attributes, &io, nullptr,
                                    directory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL,
                                    FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -273,6 +282,10 @@ Status os_error(int error) noexcept {
     return Status::disk_full;
   case ENOSYS:
   case EOPNOTSUPP:
+  case ENODEV:
+#ifdef ENOMEDIUM
+  case ENOMEDIUM:
+#endif
     return Status::unavailable;
   case ENOTEMPTY:
     return Status::not_empty;
@@ -436,6 +449,87 @@ MetadataResult metadata(RawHandle handle, bool directory) {
   return {Status::ok, directory ? 0 : static_cast<std::uint64_t>(info.st_size), id};
 #endif
 }
+#ifdef _WIN32
+FileBasicResult basic_from_handle(RawHandle handle) {
+  FileBasic basic{};
+  FILE_BASIC_INFO info{};
+  if (!GetFileInformationByHandleEx(handle, FileBasicInfo, &info, sizeof(info)))
+    return {os_error(GetLastError()), {}};
+  const LARGE_INTEGER times[]{info.CreationTime, info.LastAccessTime, info.LastWriteTime,
+                              info.ChangeTime};
+  for (std::size_t i = 0; i < basic.times.size(); ++i)
+    basic.times[i] = times[i].QuadPart > 0 ? static_cast<std::uint64_t>(times[i].QuadPart) : 0;
+  basic.attributes = info.FileAttributes & basic_attribute_mask;
+  return {Status::ok, basic};
+}
+#else
+std::uint64_t file_time_from_timespec(const timespec &time) noexcept {
+  if (time.tv_sec < 0) return 0;
+  constexpr std::int64_t unix_epoch = 11644473600LL;
+  const auto seconds = static_cast<std::uint64_t>(time.tv_sec) +
+                       static_cast<std::uint64_t>(unix_epoch);
+  if (seconds > (std::numeric_limits<std::uint64_t>::max)() / 10000000ULL) return 0;
+  return seconds * 10000000ULL + static_cast<std::uint64_t>(time.tv_nsec) / 100ULL;
+}
+FileBasic basic_from_stat(const struct stat &info) noexcept {
+  FileBasic basic{};
+  basic.times[0] = file_time_from_timespec(info.st_ctim);
+  basic.times[1] = file_time_from_timespec(info.st_atim);
+  basic.times[2] = file_time_from_timespec(info.st_mtim);
+  basic.times[3] = file_time_from_timespec(info.st_ctim);
+  basic.attributes = S_ISDIR(info.st_mode) ? file_directory : (file_archive | file_normal);
+  if ((info.st_mode & 0200) == 0) basic.attributes |= file_readonly;
+  return basic;
+}
+#endif
+// Apply only the times not protected by preserve bits. Zero/unprotected sentinel
+// values leave a field unchanged on both platforms; creation/change time control
+// is limited to what the host filesystem actually exposes.
+Status apply_times(RawHandle handle, const FileBasic &basic, std::uint8_t preserve) {
+#ifdef _WIN32
+  FILE_BASIC_INFO info{};
+  if (!(preserve & 1U) && basic.times[0] &&
+      basic.times[0] != preserve_file_time && basic.times[0] != resume_file_time)
+    info.CreationTime.QuadPart = static_cast<LONGLONG>(basic.times[0]);
+  if (!(preserve & 2U) && basic.times[1] &&
+      basic.times[1] != preserve_file_time && basic.times[1] != resume_file_time)
+    info.LastAccessTime.QuadPart = static_cast<LONGLONG>(basic.times[1]);
+  if (!(preserve & 4U) && basic.times[2] &&
+      basic.times[2] != preserve_file_time && basic.times[2] != resume_file_time)
+    info.LastWriteTime.QuadPart = static_cast<LONGLONG>(basic.times[2]);
+  // Windows exposes ChangeTime as read-only metadata; setting it via
+  // FileBasicInfo is not supported, so only the three settable times are
+  // written. Preserved ChangeTime values are left to the host filesystem.
+  if (!info.CreationTime.QuadPart && !info.LastAccessTime.QuadPart &&
+      !info.LastWriteTime.QuadPart)
+    return Status::ok;
+  return SetFileInformationByHandle(handle, FileBasicInfo, &info, sizeof(info))
+             ? Status::ok : os_error(GetLastError());
+#else
+  auto to_timespec = [](std::uint64_t value) -> timespec {
+    timespec result{};
+    constexpr std::uint64_t epoch = 11644473600ULL;
+    const auto seconds = value / 10000000ULL;
+    result.tv_sec = seconds >= epoch ? static_cast<time_t>(seconds - epoch) : 0;
+    result.tv_nsec = static_cast<long>((value % 10000000ULL) * 100ULL);
+    return result;
+  };
+  timespec times[2]{timespec{0, UTIME_OMIT}, timespec{0, UTIME_OMIT}};
+  bool any = false;
+  if (!(preserve & 2U) && basic.times[1] &&
+      basic.times[1] != preserve_file_time && basic.times[1] != resume_file_time) {
+    times[0] = to_timespec(basic.times[1]);
+    any = true;
+  }
+  if (!(preserve & 4U) && basic.times[2] &&
+      basic.times[2] != preserve_file_time && basic.times[2] != resume_file_time) {
+    times[1] = to_timespec(basic.times[2]);
+    any = true;
+  }
+  if (any && futimens(handle, times) != 0) return os_error(errno);
+  return Status::ok;
+#endif
+}
 } // namespace
 struct File::Impl {
   Handle handle;
@@ -446,8 +540,10 @@ struct File::Impl {
 struct SafeRoot::Impl {
   Handle handle;
   const bool writable;
+  const bool host;
   mutable std::mutex namespace_mutex;
-  Impl(Handle value, bool writes) : handle(std::move(value)), writable(writes) {}
+  Impl(Handle value, bool writes, bool trusted_host = false)
+      : handle(std::move(value)), writable(writes), host(trusted_host) {}
 };
 File::File() = default;
 File::File(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -487,6 +583,35 @@ std::pair<Status, SafeRoot> SafeRoot::open(const std::filesystem::path &path, Ro
   return {Status::ok, SafeRoot(std::make_unique<Impl>(std::move(handle),
                                                     access == RootAccess::read_write))};
 }
+std::pair<Status, SafeRoot> SafeRoot::open_host(const std::filesystem::path &path,
+                                                RootAccess access) {
+  if ((access != RootAccess::read_only && access != RootAccess::read_write) ||
+      !path.is_absolute() || path.native().empty() || path.native().size() > maximum_path_bytes ||
+      path.native().find(std::filesystem::path::value_type{}) != path.native().npos)
+    return {Status::invalid, SafeRoot{}};
+  for (const auto &part : path)
+    if (part == "." || part == "..") return {Status::invalid, SafeRoot{}};
+#ifdef _WIN32
+  const auto &name = path.native();
+  if (name.size() < 3 || name[1] != L':' || name[2] != L'\\' ||
+      !((name[0] >= L'A' && name[0] <= L'Z') || (name[0] >= L'a' && name[0] <= L'z')))
+    return {Status::invalid, SafeRoot{}};
+  auto [status, handle] = open_handle(nullptr, L"\\??\\" + name, true, OpenMode::read, true);
+  if (status != Status::ok) return {status, SafeRoot{}};
+#else
+  // O_NOFOLLOW refuses a symlinked root; descendants are resolved with
+  // openat2 beneath/no_xdev/no_symlinks below.
+  const auto descriptor =
+      ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (descriptor < 0) return {os_error(errno), SafeRoot{}};
+  Handle handle(descriptor);
+  struct stat info{};
+  if (fstat(handle.value, &info) != 0) return {os_error(errno), SafeRoot{}};
+  if (!S_ISDIR(info.st_mode)) return {Status::denied, SafeRoot{}};
+#endif
+  return {Status::ok, SafeRoot(std::make_unique<Impl>(std::move(handle),
+                                                    access == RootAccess::read_write, true))};
+}
 std::pair<Status, SafeRoot> SafeRoot::duplicate_private(std::uintptr_t borrowed) {
 #ifdef _WIN32
   const auto source = reinterpret_cast<HANDLE>(borrowed);
@@ -519,7 +644,7 @@ OpenResult SafeRoot::open_file(std::string_view path, OpenMode mode) const {
 #ifdef _WIN32
   HANDLE parent = impl_->handle.value;
   OwnedSecurity security;
-  if (mode == OpenMode::create_new) {
+  if (mode == OpenMode::create_new && !impl_->host) {
     if (!private_root(parent)) return {Status::denied, File{}};
     const auto copied = GetSecurityInfo(parent, SE_FILE_OBJECT,
         OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
@@ -565,7 +690,7 @@ std::pair<Status, SafeRoot> SafeRoot::open_directory(std::string_view path) cons
   if (parent.status != Status::ok) return {parent.status, SafeRoot{}};
   auto [status, handle] = open_handle(parent.value, wide(parent.leaf), true, OpenMode::read, true);
   if (status != Status::ok) return {status, SafeRoot{}};
-  if (!private_root(handle.value)) return {Status::denied, SafeRoot{}};
+  if (!impl_->host && !private_root(handle.value)) return {Status::denied, SafeRoot{}};
 #else
   linux_abi::OpenHow how{};
   how.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
@@ -575,13 +700,14 @@ std::pair<Status, SafeRoot> SafeRoot::open_directory(std::string_view path) cons
   Handle handle(static_cast<int>(descriptor));
   struct stat info{};
   if (fstat(handle.value, &info) != 0) return {os_error(errno), SafeRoot{}};
-  if (!S_ISDIR(info.st_mode) || info.st_uid != geteuid() || (info.st_mode & 0077))
+  if (!S_ISDIR(info.st_mode)) return {Status::denied, SafeRoot{}};
+  if (!impl_->host && (info.st_uid != geteuid() || (info.st_mode & 0077)))
     return {Status::denied, SafeRoot{}};
 #endif
   const auto parent_id = metadata(impl_->handle.value, true), child_id = metadata(handle.value, true);
   if (parent_id.status != Status::ok || child_id.status != Status::ok ||
       parent_id.identity.volume != child_id.identity.volume) return {Status::denied, SafeRoot{}};
-  return {Status::ok, SafeRoot(std::make_unique<Impl>(std::move(handle), impl_->writable))};
+  return {Status::ok, SafeRoot(std::make_unique<Impl>(std::move(handle), impl_->writable, impl_->host))};
 }
 MetadataResult SafeRoot::inspect(std::string_view path, EntryKind kind, bool require_private) const {
   if (!impl_ || !valid_relative_path(path) || !valid_kind(kind))
@@ -781,6 +907,11 @@ Status SafeRoot::create_directory(std::string_view path) const {
   // root. Ordinary inheritance alone drops SE_DACL_PROTECTED on Windows.
   // Copy the verified root descriptor only for a new entry; never repair an
   // existing directory or reopen it by a reconstructed absolute pathname.
+  if (impl_->host) {
+    auto [status, handle] = open_handle(parent.value, wide(parent.leaf), true, OpenMode::create_new,
+                                        false, false, nullptr);
+    return status;
+  }
   if (!private_root(impl_->handle.value))
     return Status::denied;
   PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -982,6 +1113,25 @@ MetadataResult File::metadata() {
   std::lock_guard lock(impl_->mutex);
   return ::bridge::files::metadata(impl_->handle.value, false);
 }
+FileBasicResult File::basic() {
+  if (!impl_) return {};
+  std::lock_guard lock(impl_->mutex);
+#ifdef _WIN32
+  return basic_from_handle(impl_->handle.value);
+#else
+  struct stat value{};
+  if (fstat(impl_->handle.value, &value) != 0)
+    return {os_error(errno), {}};
+  return {Status::ok, basic_from_stat(value)};
+#endif
+}
+Status File::set_times(const FileBasic &basic, std::uint8_t preserve) {
+  if (!impl_ || (preserve & ~15U) || !valid_basic(basic, true))
+    return Status::invalid;
+  if (!impl_->writable) return Status::denied;
+  std::lock_guard lock(impl_->mutex);
+  return apply_times(impl_->handle.value, basic, preserve);
+}
 Status File::resize(std::uint64_t bytes) {
   if (!impl_ || bytes > maximum_offset)
     return Status::invalid;
@@ -999,5 +1149,380 @@ Status File::resize(std::uint64_t bytes) {
     return os_error(errno);
 #endif
   return Status::ok;
+}
+HostStatResult SafeRoot::stat_host(std::string_view relative) const {
+  if (!impl_ || (!relative.empty() && !valid_relative_path(relative))) return {};
+  std::lock_guard lock(impl_->namespace_mutex);
+#ifdef _WIN32
+  const auto make = [](RawHandle handle, EntryKind kind) -> HostStatResult {
+    const auto meta = metadata(handle, kind == EntryKind::directory);
+    if (meta.status != Status::ok)
+      return {meta.status, EntryKind::file, {}, {}};
+    const auto basic = basic_from_handle(handle);
+    if (basic.status != Status::ok)
+      return {basic.status, EntryKind::file, {}, {}};
+    return {Status::ok, kind, meta, basic.basic};
+  };
+  if (relative.empty()) return make(impl_->handle.value, EntryKind::directory);
+  auto parent = parent_for(impl_->handle.value, relative);
+  if (parent.status != Status::ok)
+    return {parent.status, EntryKind::file, {}, {}};
+  const auto name = wide(parent.leaf);
+  if (name.empty()) return {Status::invalid, EntryKind::file, {}, {}};
+  auto [directory_status, directory] = open_handle(parent.value, name, true, OpenMode::read);
+  if (directory_status == Status::ok) return make(directory.value, EntryKind::directory);
+  auto [file_status, file] = open_handle(parent.value, name, false, OpenMode::read);
+  if (file_status != Status::ok)
+    return {file_status, EntryKind::file, {}, {}};
+  return make(file.value, EntryKind::file);
+#else
+  if (relative.empty()) {
+    struct stat info{};
+    if (fstat(impl_->handle.value, &info) != 0)
+      return {os_error(errno), EntryKind::file, {}, {}};
+    const auto meta = metadata(impl_->handle.value, true);
+    if (meta.status != Status::ok)
+      return {meta.status, EntryKind::file, {}, {}};
+    return {Status::ok, EntryKind::directory, meta, basic_from_stat(info)};
+  }
+  auto parent = parent_for(impl_->handle.value, relative);
+  if (parent.status != Status::ok)
+    return {parent.status, EntryKind::file, {}, {}};
+  linux_abi::OpenHow how{};
+  how.flags = O_PATH | O_CLOEXEC | O_NOFOLLOW;
+  how.resolve = linux_abi::beneath | linux_abi::no_xdev | linux_abi::no_symlinks |
+                linux_abi::no_magiclinks;
+  const auto descriptor = linux_abi::open_beneath(parent.value, parent.leaf.c_str(), how);
+  if (descriptor < 0)
+    return {os_error(errno), EntryKind::file, {}, {}};
+  Handle handle(static_cast<int>(descriptor));
+  struct stat info{};
+  if (fstat(handle.value, &info) != 0)
+    return {os_error(errno), EntryKind::file, {}, {}};
+  const auto kind = S_ISDIR(info.st_mode) ? EntryKind::directory
+                    : S_ISREG(info.st_mode) ? EntryKind::file : EntryKind::file;
+  if (!S_ISDIR(info.st_mode) && !S_ISREG(info.st_mode))
+    return {Status::denied, EntryKind::file, {}, {}};
+  const auto meta = metadata(handle.value, kind == EntryKind::directory);
+  if (meta.status != Status::ok)
+    return {meta.status, EntryKind::file, {}, {}};
+  return {Status::ok, kind, meta, basic_from_stat(info)};
+#endif
+}
+HostDirectoryResult SafeRoot::list_host(std::string_view relative, std::size_t entry_limit) const {
+  if (!impl_ || (relative.size() && !valid_relative_path(relative)) || !entry_limit ||
+      entry_limit > maximum_inventory_entries)
+    return {};
+  std::lock_guard lock(impl_->namespace_mutex);
+#ifdef _WIN32
+  const auto enumerate = [&](RawHandle directory) -> HostDirectoryResult {
+    BY_HANDLE_FILE_INFORMATION directory_info{};
+    if (!GetFileInformationByHandle(directory, &directory_info))
+      return {os_error(GetLastError()), {}};
+    HostDirectoryResult result{Status::ok, {}};
+    alignas(FILE_ID_BOTH_DIR_INFO) std::array<BYTE, 8192> storage{};
+    constexpr auto header = offsetof(FILE_ID_BOTH_DIR_INFO, FileName);
+    for (std::size_t page = 0; page < entry_limit + 2; ++page) {
+      storage.fill(0);
+      if (!GetFileInformationByHandleEx(directory,
+            page == 0 ? FileIdBothDirectoryRestartInfo : FileIdBothDirectoryInfo,
+            storage.data(), static_cast<DWORD>(storage.size()))) {
+        result.status = GetLastError() == ERROR_NO_MORE_FILES ? Status::ok : os_error(GetLastError());
+        return result;
+      }
+      std::size_t offset = 0;
+      for (;;) {
+        if (offset > storage.size() - header) return {Status::io, {}};
+        const auto *entry = reinterpret_cast<const FILE_ID_BOTH_DIR_INFO *>(storage.data() + offset);
+        if (!entry->FileNameLength || entry->FileNameLength % sizeof(wchar_t) ||
+            entry->FileNameLength > storage.size() - offset - header)
+          return {Status::io, {}};
+        const std::wstring_view name(entry->FileName, entry->FileNameLength / sizeof(wchar_t));
+        if (name != L"." && name != L"..") {
+          if (entry->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return {Status::denied, {}};
+          if (name.size() > maximum_component_bytes) return {Status::denied, {}};
+          std::array<char, maximum_component_bytes * 3> utf8{};
+          const auto length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name.data(),
+              static_cast<int>(name.size()), utf8.data(), static_cast<int>(utf8.size()), nullptr, nullptr);
+          if (length <= 0) return {Status::denied, {}};
+          const std::string text(utf8.data(), static_cast<std::size_t>(length));
+          if (!valid_relative_path(text) || text.find('/') != std::string::npos)
+            return {Status::denied, {}};
+          if (result.entries.size() >= entry_limit) return {Status::unavailable, {}};
+          HostDirectoryEntry item;
+          item.name = text;
+          item.kind = (entry->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? EntryKind::directory
+                                                                        : EntryKind::file;
+          item.metadata.status = Status::ok;
+          item.metadata.bytes = item.kind == EntryKind::file && entry->EndOfFile.QuadPart > 0
+                                    ? static_cast<std::uint64_t>(entry->EndOfFile.QuadPart)
+                                    : 0;
+          item.metadata.identity.volume = directory_info.dwVolumeSerialNumber;
+          auto file_id = static_cast<std::uint64_t>(entry->FileId.QuadPart);
+          for (std::size_t at = 0; at < 8; ++at) {
+            item.metadata.identity.file[at] = static_cast<std::uint8_t>(file_id & 255U);
+            file_id >>= 8;
+          }
+          item.basic.times[0] = entry->CreationTime.QuadPart > 0
+                                    ? static_cast<std::uint64_t>(entry->CreationTime.QuadPart) : 0;
+          item.basic.times[1] = entry->LastAccessTime.QuadPart > 0
+                                    ? static_cast<std::uint64_t>(entry->LastAccessTime.QuadPart) : 0;
+          item.basic.times[2] = entry->LastWriteTime.QuadPart > 0
+                                    ? static_cast<std::uint64_t>(entry->LastWriteTime.QuadPart) : 0;
+          item.basic.times[3] = entry->ChangeTime.QuadPart > 0
+                                    ? static_cast<std::uint64_t>(entry->ChangeTime.QuadPart) : 0;
+          item.basic.attributes = entry->FileAttributes & basic_attribute_mask;
+          result.entries.push_back(std::move(item));
+        }
+        if (!entry->NextEntryOffset) break;
+        if (entry->NextEntryOffset < header ||
+            entry->NextEntryOffset % alignof(FILE_ID_BOTH_DIR_INFO) ||
+            entry->NextEntryOffset > storage.size() - offset - header)
+          return {Status::io, {}};
+        offset += entry->NextEntryOffset;
+      }
+    }
+    return {Status::unavailable, {}};
+  };
+  if (relative.empty()) return enumerate(impl_->handle.value);
+  auto parent = parent_for(impl_->handle.value, relative);
+  if (parent.status != Status::ok) return {parent.status, {}};
+  auto [status, directory] = open_handle(parent.value, wide(parent.leaf), true, OpenMode::read);
+  if (status != Status::ok) return {status, {}};
+  return enumerate(directory.value);
+#else
+  const auto enumerate = [&](int directory) -> HostDirectoryResult {
+    const auto duplicate = fcntl(directory, F_DUPFD_CLOEXEC, 0);
+    if (duplicate < 0) return {os_error(errno), {}};
+    auto *stream = fdopendir(duplicate);
+    if (!stream) { const auto error = errno; (void)::close(duplicate); return {os_error(error), {}}; }
+    struct Stream {
+      DIR *value;
+      ~Stream() { if (value && closedir(value) != 0) std::terminate(); }
+    } owned{stream};
+    HostDirectoryResult result{Status::ok, {}};
+    for (;;) {
+      errno = 0;
+      const auto *entry = readdir(stream);
+      if (!entry) {
+        if (errno) result.status = os_error(errno);
+        return result;
+      }
+      const auto size = strnlen(entry->d_name, sizeof(entry->d_name));
+      if (size == sizeof(entry->d_name)) return {Status::denied, {}};
+      const std::string_view name(entry->d_name, size);
+      if (name == "." || name == "..") continue;
+      if (!valid_relative_path(name) || name.find('/') != std::string_view::npos)
+        return {Status::denied, {}};
+      struct stat info{};
+      if (fstatat(dirfd(stream), entry->d_name, &info, AT_SYMLINK_NOFOLLOW) != 0)
+        return {os_error(errno), {}};
+      if (!S_ISREG(info.st_mode) && !S_ISDIR(info.st_mode)) return {Status::denied, {}};
+      if (result.entries.size() >= entry_limit) return {Status::unavailable, {}};
+      HostDirectoryEntry item;
+      item.name = std::string(name);
+      item.kind = S_ISDIR(info.st_mode) ? EntryKind::directory : EntryKind::file;
+      item.metadata.status = Status::ok;
+      item.metadata.bytes = item.kind == EntryKind::file && info.st_size >= 0
+                                ? static_cast<std::uint64_t>(info.st_size) : 0;
+      item.metadata.identity.volume = static_cast<std::uint64_t>(info.st_dev);
+      auto inode = static_cast<std::uint64_t>(info.st_ino);
+      for (std::size_t at = 0; at < 8; ++at) {
+        item.metadata.identity.file[at] = static_cast<std::uint8_t>(inode & 255U);
+        inode >>= 8;
+      }
+      item.basic = basic_from_stat(info);
+      result.entries.push_back(std::move(item));
+    }
+  };
+  if (relative.empty()) {
+    const auto descriptor = ::openat(impl_->handle.value, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (descriptor < 0) return {os_error(errno), {}};
+    Handle directory(descriptor);
+    return enumerate(directory.value);
+  }
+  auto parent = parent_for(impl_->handle.value, relative);
+  if (parent.status != Status::ok) return {parent.status, {}};
+  linux_abi::OpenHow how{};
+  how.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
+  how.resolve = linux_abi::beneath | linux_abi::no_xdev | linux_abi::no_symlinks |
+                linux_abi::no_magiclinks;
+  const auto descriptor = linux_abi::open_beneath(parent.value, parent.leaf.c_str(), how);
+  if (descriptor < 0) return {os_error(errno), {}};
+  Handle directory(static_cast<int>(descriptor));
+  return enumerate(directory.value);
+#endif
+}
+HostVolumeResult SafeRoot::volume_host() const {
+  if (!impl_) return {};
+  std::lock_guard lock(impl_->namespace_mutex);
+#ifdef _WIN32
+  struct FullSizeInformation {
+    LARGE_INTEGER total_allocation_units;
+    LARGE_INTEGER caller_available_allocation_units;
+    LARGE_INTEGER actual_available_allocation_units;
+    ULONG sectors_per_allocation_unit;
+    ULONG bytes_per_sector;
+  };
+  using QueryVolumeInformation = NTSTATUS(NTAPI *)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, ULONG);
+  using NtStatusToDosError = ULONG(NTAPI *)(NTSTATUS);
+  const auto module = GetModuleHandleW(L"ntdll.dll");
+  const auto query = module
+                         ? reinterpret_cast<QueryVolumeInformation>(GetProcAddress(
+                               module, "NtQueryVolumeInformationFile"))
+                         : nullptr;
+  if (!query) return {Status::io, 0, 0};
+  IO_STATUS_BLOCK iosb{};
+  FullSizeInformation info{};
+  constexpr ULONG file_fs_full_size_information = 7;
+  const auto status = query(impl_->handle.value, &iosb, &info, sizeof(info),
+                            file_fs_full_size_information);
+  if (status < 0) {
+    const auto convert = module
+                             ? reinterpret_cast<NtStatusToDosError>(
+                                   GetProcAddress(module, "RtlNtStatusToDosError"))
+                             : nullptr;
+    return {convert ? os_error(static_cast<DWORD>(convert(status))) : Status::io, 0, 0};
+  }
+  const auto sectors = static_cast<std::uint64_t>(info.sectors_per_allocation_unit);
+  const auto sector_bytes = static_cast<std::uint64_t>(info.bytes_per_sector);
+  const auto total_units = info.total_allocation_units.QuadPart;
+  const auto available_units = info.caller_available_allocation_units.QuadPart;
+  if (!sectors || !sector_bytes || total_units < 0 || available_units < 0)
+    return {Status::io, 0, 0};
+  const auto multiply = [](std::uint64_t left, std::uint64_t right,
+                           std::uint64_t &result) noexcept {
+    if (left && right > (std::numeric_limits<std::uint64_t>::max)() / left) return false;
+    result = left * right;
+    return true;
+  };
+  std::uint64_t unit_bytes = 0, total = 0, available = 0;
+  if (!multiply(static_cast<std::uint64_t>(sectors),
+                static_cast<std::uint64_t>(sector_bytes), unit_bytes) ||
+      !multiply(static_cast<std::uint64_t>(total_units), unit_bytes, total) ||
+      !multiply(static_cast<std::uint64_t>(available_units), unit_bytes, available))
+    return {Status::io, 0, 0};
+  if (available > total) available = total;
+  return {Status::ok, total, available};
+#else
+  struct statvfs info{};
+  if (fstatvfs(impl_->handle.value, &info) != 0)
+    return {os_error(errno), 0, 0};
+  if (!info.f_frsize) return {Status::io, 0, 0};
+  const auto multiply = [](std::uint64_t left, std::uint64_t right,
+                           std::uint64_t &result) noexcept {
+    if (left && right > (std::numeric_limits<std::uint64_t>::max)() / left) return false;
+    result = left * right;
+    return true;
+  };
+  std::uint64_t total = 0, available = 0;
+  if (!multiply(static_cast<std::uint64_t>(info.f_frsize),
+                static_cast<std::uint64_t>(info.f_blocks), total) ||
+      !multiply(static_cast<std::uint64_t>(info.f_frsize),
+                static_cast<std::uint64_t>(info.f_bavail), available))
+    return {Status::io, 0, 0};
+  if (available > total) available = total;
+  return {Status::ok, total, available};
+#endif
+}
+Status SafeRoot::set_times_host(std::string_view relative, const FileIdentity &expected,
+                                const FileBasic &basic) const {
+  if (!impl_ || relative.empty() || !valid_relative_path(relative) ||
+      !valid_basic(basic, true))
+    return Status::invalid;
+  if (!impl_->writable) return Status::denied;
+  std::lock_guard lock(impl_->namespace_mutex);
+#ifdef _WIN32
+  auto parent = parent_for(impl_->handle.value, relative);
+  if (parent.status != Status::ok) return parent.status;
+  const auto name = wide(parent.leaf);
+  if (name.empty()) return Status::invalid;
+  auto opened = open_handle(parent.value, name, false, OpenMode::read, false, false, nullptr, true);
+  if (opened.first != Status::ok) return opened.first;
+  const auto info = metadata(opened.second.value, false);
+  if (info.status != Status::ok) return info.status;
+  if (info.identity != expected) return Status::missing;
+  return apply_times(opened.second.value, basic, 0);
+#else
+  auto parent = parent_for(impl_->handle.value, relative);
+  if (parent.status != Status::ok) return parent.status;
+  linux_abi::OpenHow how{};
+  how.flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW;
+  how.resolve = linux_abi::beneath | linux_abi::no_xdev | linux_abi::no_symlinks |
+                linux_abi::no_magiclinks;
+  const auto descriptor = linux_abi::open_beneath(parent.value, parent.leaf.c_str(), how);
+  if (descriptor < 0) return os_error(errno);
+  Handle handle(static_cast<int>(descriptor));
+  const auto info = metadata(handle.value, false);
+  if (info.status != Status::ok) return info.status;
+  if (info.identity != expected) return Status::missing;
+  return apply_times(handle.value, basic, 0);
+#endif
+}
+Status SafeRoot::set_basic_host(std::string_view relative, EntryKind kind, const FileBasic &basic,
+                                std::uint8_t preserve) const {
+  if (!impl_ || relative.empty() || !valid_relative_path(relative) || !valid_kind(kind) ||
+      (preserve & ~15U) || !valid_basic(basic, true))
+    return Status::invalid;
+  if (!impl_->writable) return Status::denied;
+  std::lock_guard lock(impl_->namespace_mutex);
+  auto times = basic;
+  for (std::size_t i = 0; i < times.times.size(); ++i)
+    if ((preserve & (1U << i)) || times.times[i] == preserve_file_time ||
+        times.times[i] == resume_file_time)
+      times.times[i] = 0;
+#ifdef _WIN32
+  auto parent = parent_for(impl_->handle.value, relative);
+  if (parent.status != Status::ok) return parent.status;
+  const auto name = wide(parent.leaf);
+  if (name.empty()) return Status::invalid;
+  Handle handle;
+  if (kind == EntryKind::directory) {
+    auto opened = open_handle(parent.value, name, true, OpenMode::read, false, false, nullptr, true);
+    if (opened.first != Status::ok) return opened.first;
+    handle = std::move(opened.second);
+  } else {
+    auto opened = open_handle(parent.value, name, false, OpenMode::read, false, false, nullptr, true);
+    if (opened.first != Status::ok) return opened.first;
+    handle = std::move(opened.second);
+  }
+  FILE_BASIC_INFO info{};
+  info.CreationTime.QuadPart = times.times[0] ? static_cast<LONGLONG>(times.times[0]) : 0;
+  info.LastAccessTime.QuadPart = times.times[1] ? static_cast<LONGLONG>(times.times[1]) : 0;
+  info.LastWriteTime.QuadPart = times.times[2] ? static_cast<LONGLONG>(times.times[2]) : 0;
+  if (basic.attributes) {
+    info.FileAttributes = basic.attributes & basic_attribute_mask & ~file_directory;
+    if (kind == EntryKind::directory) info.FileAttributes |= file_directory;
+  }
+  if (!info.CreationTime.QuadPart && !info.LastAccessTime.QuadPart &&
+      !info.LastWriteTime.QuadPart && !info.FileAttributes)
+    return Status::ok;
+  if (!SetFileInformationByHandle(handle.value, FileBasicInfo, &info, sizeof(info)))
+    return os_error(GetLastError());
+  return Status::ok;
+#else
+  auto parent = parent_for(impl_->handle.value, relative);
+  if (parent.status != Status::ok) return parent.status;
+  linux_abi::OpenHow how{};
+  how.flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | (kind == EntryKind::directory ? O_DIRECTORY : 0);
+  how.resolve = linux_abi::beneath | linux_abi::no_xdev | linux_abi::no_symlinks |
+                linux_abi::no_magiclinks;
+  const auto descriptor = linux_abi::open_beneath(parent.value, parent.leaf.c_str(), how);
+  if (descriptor < 0) return os_error(errno);
+  Handle handle(static_cast<int>(descriptor));
+  if (const auto status = apply_times(handle.value, times, preserve); status != Status::ok)
+    return status;
+  if (basic.attributes) {
+    struct stat info{};
+    if (fstat(handle.value, &info) != 0) return os_error(errno);
+    auto mode = info.st_mode;
+    if (kind == EntryKind::file) {
+      if (basic.attributes & file_readonly) mode &= ~static_cast<mode_t>(0222);
+      else mode |= static_cast<mode_t>(0200);
+      if (fchmod(handle.value, mode) != 0) return os_error(errno);
+    }
+  }
+  return Status::ok;
+#endif
 }
 } // namespace bridge::files

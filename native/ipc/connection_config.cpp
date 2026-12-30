@@ -37,6 +37,94 @@ bool valid_free_rdp_log_filter(std::string_view filter) noexcept {
   }
   return !componentStart;
 }
+bool valid_host_drive_path(std::string_view path) noexcept {
+  if (path.empty() || path.size() > maximum_host_drive_path_bytes) return false;
+  for (const unsigned char c : path)
+    if (c < 0x20 || c == 0x7f) return false;
+  const bool windows = path.size() >= 3 &&
+                       ((path[0] >= 'A' && path[0] <= 'Z') ||
+                        (path[0] >= 'a' && path[0] <= 'z')) &&
+                       path[1] == ':' && path[2] == '\\';
+  if (windows) {
+    if (path.find('/') != std::string_view::npos) return false;
+  } else if (path.front() != '/') {
+    return false;
+  }
+  std::size_t at = 0;
+  while (at <= path.size()) {
+    const auto end = path.find_first_of("/\\", at);
+    const auto stop = end == std::string_view::npos ? path.size() : end;
+    const auto component = path.substr(at, stop - at);
+    if (component == "." || component == "..") return false;
+    if (end == std::string_view::npos) break;
+    at = end + 1;
+  }
+  return true;
+}
+
+// Portable simple lowercase folding for path uniqueness. The protocol text is
+// already UTF-8 validated; keep ASCII, Latin-1, Greek and Cyrillic case pairs
+// consistent with the TypeScript decoder's lowercasing.
+std::string folded_host_path(std::string_view path) {
+  const auto append = [](std::string &out, std::uint32_t value) {
+    if (value < 0x80) {
+      out.push_back(static_cast<char>(value));
+    } else if (value < 0x800) {
+      out.push_back(static_cast<char>(0xc0U | (value >> 6U)));
+      out.push_back(static_cast<char>(0x80U | (value & 0x3fU)));
+    } else if (value < 0x10000) {
+      out.push_back(static_cast<char>(0xe0U | (value >> 12U)));
+      out.push_back(static_cast<char>(0x80U | ((value >> 6U) & 0x3fU)));
+      out.push_back(static_cast<char>(0x80U | (value & 0x3fU)));
+    } else {
+      out.push_back(static_cast<char>(0xf0U | (value >> 18U)));
+      out.push_back(static_cast<char>(0x80U | ((value >> 12U) & 0x3fU)));
+      out.push_back(static_cast<char>(0x80U | ((value >> 6U) & 0x3fU)));
+      out.push_back(static_cast<char>(0x80U | (value & 0x3fU)));
+    }
+  };
+  std::string result;
+  result.reserve(path.size());
+  for (std::size_t i = 0; i < path.size();) {
+    const auto lead = static_cast<unsigned char>(path[i]);
+    std::uint32_t value = 0;
+    std::size_t count = 0;
+    if (lead < 0x80) {
+      value = lead;
+      count = 1;
+    } else if ((lead & 0xe0U) == 0xc0U && i + 1 < path.size()) {
+      value = lead & 0x1fU;
+      count = 2;
+    } else if ((lead & 0xf0U) == 0xe0U && i + 2 < path.size()) {
+      value = lead & 0x0fU;
+      count = 3;
+    } else if ((lead & 0xf8U) == 0xf0U && i + 3 < path.size()) {
+      value = lead & 0x07U;
+      count = 4;
+    } else {
+      append(result, lead);
+      ++i;
+      continue;
+    }
+    for (std::size_t j = 1; j < count; ++j)
+      value = (value << 6U) | (static_cast<unsigned char>(path[i + j]) & 0x3fU);
+    i += count;
+    if (value >= 'A' && value <= 'Z')
+      value += 32;
+    else if ((value >= 0x00c0 && value <= 0x00d6) ||
+             (value >= 0x00d8 && value <= 0x00de))
+      value += 32;
+    else if ((value >= 0x0391 && value <= 0x03a1) ||
+             (value >= 0x03a3 && value <= 0x03ab))
+      value += 32;
+    else if (value >= 0x0410 && value <= 0x042f)
+      value += 32;
+    else if (value >= 0x0400 && value <= 0x040f)
+      value += 80;
+    append(result, value);
+  }
+  return result;
+}
 bool utf8(::bridge::compat::span<const std::uint8_t> bytes) {
   std::size_t i = 0;
   while (i < bytes.size()) {
@@ -125,7 +213,10 @@ ConnectionConfig decode_connection_config(::bridge::compat::span<const std::uint
     return std::string(slice.begin(), slice.end());
   };
   const auto schema = number(2);
-  if (schema < 1 || schema > 20 || (schema < 15 && bytes.size() > 2048))
+  // Schema 23 belongs to the separate host-USB feature and is not accepted by
+  // this driver-free host-drive-only build; schema 24 keeps its wire layout
+  // with a zero USB descriptor count.
+  if (schema < 1 || schema > 24 || schema == 23 || (schema < 15 && bytes.size() > 2048))
     throw ProtocolError();
   ConnectionConfig config{};
   config.host = text(253);
@@ -315,6 +406,76 @@ ConnectionConfig decode_connection_config(::bridge::compat::span<const std::uint
       config.free_rdp_log_filters.push_back(std::move(filter));
     }
   }
+  const auto gateway_fields = [&]() {
+    config.gateway_mode = static_cast<std::uint8_t>(number(1));
+    config.gateway_transport = static_cast<std::uint8_t>(number(1));
+    config.gateway_port = static_cast<std::uint16_t>(number(2));
+    config.gateway_host = text(253);
+    config.gateway_username = text(256);
+    config.gateway_domain = text(256);
+    if (config.gateway_mode > 2 || config.gateway_transport > 2 ||
+        !config.gateway_port || !valid_proxy_host(config.gateway_host) ||
+        config.proxy_type)
+      throw ProtocolError();
+    if (config.gateway_mode == 1) {
+      if (config.gateway_username.empty()) throw ProtocolError();
+    } else if (!config.gateway_username.empty() || !config.gateway_domain.empty()) {
+      throw ProtocolError();
+    }
+    if (config.username.empty()) throw ProtocolError();
+  };
+  if (schema == 21) {
+    config.gateway_enabled = true;
+    gateway_fields();
+  }
+  if (schema == 22) {
+    config.auth_mode = static_cast<std::uint8_t>(number(1));
+    if ((config.auth_mode != 1 && config.auth_mode != 2) || config.username.empty() ||
+        config.proxy_type || config.security == 2)
+      throw ProtocolError();
+  }
+  if (schema == 24) {
+    const auto gateway_present = number(1);
+    if (gateway_present > 1) throw ProtocolError();
+    if (gateway_present) {
+      config.gateway_enabled = true;
+      gateway_fields();
+    }
+    config.auth_mode = static_cast<std::uint8_t>(number(1));
+    if (config.auth_mode > 2) throw ProtocolError();
+    if (config.auth_mode && (config.username.empty() || config.proxy_type ||
+                             config.security == 2 || config.gateway_enabled))
+      throw ProtocolError();
+    if (number(2) != 0) throw ProtocolError(); // No USB descriptors in this build.
+    const auto host_count = number(2);
+    if (!host_count || host_count > maximum_host_drives) throw ProtocolError();
+    if (config.drives.size() + host_count > files::maximum_drives) throw ProtocolError();
+    std::vector<std::string> drive_keys;
+    drive_keys.reserve(config.drives.size() + host_count);
+    std::vector<std::string> host_paths;
+    host_paths.reserve(static_cast<std::size_t>(host_count));
+    for (const auto &drive : config.drives)
+      drive_keys.push_back(files::drive_dos_key(drive.name));
+    config.host_drives.reserve(static_cast<std::size_t>(host_count));
+    for (std::uint64_t i = 0; i < host_count; ++i) {
+      HostDrive drive;
+      drive.name = text(files::maximum_drive_name);
+      drive.path = text(maximum_host_drive_path_bytes);
+      const auto policy = number(1), padding = number(1);
+      if (policy > 1 || padding || !files::valid_drive_name(drive.name) ||
+          !valid_host_drive_path(drive.path))
+        throw ProtocolError();
+      auto key = files::drive_dos_key(drive.name);
+      auto path_key = folded_host_path(drive.path);
+      if (std::find(drive_keys.begin(), drive_keys.end(), key) != drive_keys.end() ||
+          std::find(host_paths.begin(), host_paths.end(), path_key) != host_paths.end())
+        throw ProtocolError();
+      drive_keys.push_back(std::move(key));
+      host_paths.push_back(std::move(path_key));
+      drive.read_only = policy != 0;
+      config.host_drives.push_back(std::move(drive));
+    }
+  }
   if (offset != bytes.size() || config.host.empty() ||
       std::any_of(config.host.begin(), config.host.end(),
                   [](unsigned char c) { return c <= 32; }) ||
@@ -328,9 +489,48 @@ ConnectionConfig decode_connection_config(::bridge::compat::span<const std::uint
     throw ProtocolError();
   return config;
 }
+GatewaySecretParts decode_gateway_secret(std::uint8_t mode,
+                                         ::bridge::compat::span<const std::uint8_t> bytes) {
+  if (mode == 0) {
+    if (bytes.empty() || bytes.size() > 4096) throw ProtocolError();
+    validate_secret(bytes);
+    return {bytes, {}};
+  }
+  if (mode != 1 && mode != 2) throw ProtocolError();
+  if (bytes.size() < 4) throw ProtocolError();
+  const auto rdp_length = static_cast<std::size_t>(read_be(bytes.first(2)));
+  const auto extra_length = static_cast<std::size_t>(read_be(bytes.subspan(2, 2)));
+  if (!rdp_length || rdp_length > 4096 || extra_length == 0 || extra_length > 4096 ||
+      bytes.size() != 4 + rdp_length + extra_length)
+    throw ProtocolError();
+  const auto rdp = bytes.subspan(4, rdp_length);
+  const auto extra = bytes.subspan(4 + rdp_length, extra_length);
+  validate_secret(rdp);
+  validate_secret(extra);
+  return {rdp, extra};
+}
 void validate_secret(::bridge::compat::span<const std::uint8_t> bytes) {
   if (bytes.size() > 4096 || !utf8(bytes))
     throw ProtocolError();
+}
+bool valid_password_hash(::bridge::compat::span<const std::uint8_t> bytes) noexcept {
+  if (bytes.size() != 32) return false;
+  return std::all_of(bytes.begin(), bytes.end(), [](std::uint8_t c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+  });
+}
+void validate_restricted_admin_secret(std::uint8_t mode,
+                                      ::bridge::compat::span<const std::uint8_t> bytes) {
+  if (mode == 1) {
+    if (bytes.empty()) throw ProtocolError();
+    validate_secret(bytes);
+    return;
+  }
+  if (mode == 2) {
+    if (!valid_password_hash(bytes)) throw ProtocolError();
+    return;
+  }
+  throw ProtocolError();
 }
 void wipe(::bridge::compat::span<std::uint8_t> bytes) noexcept {
   volatile std::uint8_t *output = bytes.data();

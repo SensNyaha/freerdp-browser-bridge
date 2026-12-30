@@ -4,10 +4,11 @@
 явные действия браузера, общие лимиты и ограничения описаны в
 [image clipboard](CLIPBOARD_BROWSER.md#versioned-050-image-application-acceptance).
 
-Текущий набор **0.6.0** опубликован и проверен. Управляемые файлы и RDP-диски
+Текущий набор **0.8.0** опубликован и проверен. Управляемые файлы и RDP-диски
 включаются доверенной настройкой `sessions.files`; файловый Ctrl+C/Ctrl+V
 остаётся отдельной задачей (`clipboardFiles: false`).
-[Файловый API и настройка](FILES.md), [публичная приёмка](RELEASE_0_6_0.md#public-delivery).
+[Публичная приёмка 0.8.0](RELEASE_0_8_0.md#public-delivery),
+[файловый API и настройка](FILES.md).
 
 Первая Fastify-реализация релиза **0.2.1** принята через
 отдельные `feature/fastify-0.2.1` и `release/0.2.1`. Стабильная 0.2.0 не
@@ -32,16 +33,16 @@ Plugin владеет сессиями, одноразовыми attach tokens �
 
 ## Установка и native runtime
 
-Текущий согласованный набор **0.5.0** полностью опубликован в npm. Чистые
-Windows/Linux consumers проходят strict TypeScript, HTTP/WS, assets и native
-TLS/lifecycle. [Публикация](RELEASE_0_5_0.md#public-delivery). Установка:
+Текущий согласованный набор **0.8.0** полностью опубликован в npm. Prepublication
+exact-archive consumers проходят strict TypeScript, HTTP/WS, assets и native
+TLS/lifecycle. [Публичная приёмка](RELEASE_0_8_0.md#public-delivery). Установка:
 
 ```sh
-npm install fastify@5.12.5 @freerdp-bridge/fastify@0.7.0
+npm install fastify@5.12.5 @freerdp-bridge/fastify@0.8.0
 # Выберите один native runtime той же версии для ОС сервера приложения:
-npm install @freerdp-bridge/runtime-linux-x64-gnu@0.7.0
+npm install @freerdp-bridge/runtime-linux-x64-gnu@0.8.0
 # Windows x64 вместо Linux runtime:
-# npm install @freerdp-bridge/runtime-win32-x64@0.7.0
+# npm install @freerdp-bridge/runtime-win32-x64@0.8.0
 npm install --save-dev typescript@5.9.3 @types/node@24.10.0
 ```
 

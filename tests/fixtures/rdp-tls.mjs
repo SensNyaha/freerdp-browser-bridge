@@ -42,8 +42,12 @@ export async function createRdpTlsFixture(
     !options ||
     typeof options !== 'object' ||
     Array.isArray(options) ||
-    Object.keys(options).some((key) => key !== 'expired') ||
-    (options.expired !== undefined && typeof options.expired !== 'boolean')
+    Object.keys(options).some(
+      (key) => key !== 'expired' && key !== 'restrictedAdmin',
+    ) ||
+    (options.expired !== undefined && typeof options.expired !== 'boolean') ||
+    (options.restrictedAdmin !== undefined &&
+      typeof options.restrictedAdmin !== 'boolean')
   )
     throw new Error('TLS fixture options are invalid');
   const directory = await mkdtemp(join(tmpdir(), 'bridge-tls-fixture-'));
@@ -169,9 +173,15 @@ export async function createRdpTlsFixture(
         if (request.length < 4 || request.length < request.readUInt16BE(2))
           return;
         socket.off('data', negotiate);
-        // X.224 Connection Confirm with RDP_NEG_RSP selecting PROTOCOL_SSL.
+        // X.224 Connection Confirm with RDP_NEG_RSP selecting PROTOCOL_SSL or,
+        // when advertising restricted-admin support, PROTOCOL_HYBRID.
         socket.write(
-          Buffer.from('030000130ed000001234000200080001000000', 'hex'),
+          Buffer.from(
+            options.restrictedAdmin
+              ? '030000130ed000001234000208080002000000'
+              : '030000130ed000001234000200080001000000',
+            'hex',
+          ),
           () => {
             if (socket.destroyed) return;
             const encrypted = new tls.TLSSocket(socket, {

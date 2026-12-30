@@ -135,11 +135,18 @@ The bridge defines an authentication hook but does not prescribe the future web 
 - reject symlinks for redirected roots unless policy explicitly allows them;
 - reject sockets/devices/FIFOs in browser upload/download paths;
 - quota bytes and file count;
-- sanitize RDP drive/share display names separately from local paths.
+- sanitize RDP drive/share display names separately from local paths;
+- policy-selected host-drive aliases use trusted deployment paths only
+  (`hostDrives.allow`); session JSON selects only aliases through
+  `source: { kind: 'host-drive' }` and never carries raw host paths
+  (`host-path` remains refused);
+- host-drive roots and descendants are opened handle-relative without
+  following reparse points/symlinks, host paths stay in private IPC only and
+  read-only policy is monotonic.
 
 ## 7. Device safety
 
-USB/smartcard/serial/parallel access is deployment policy, never user-supplied raw device path unless caller is privileged. Enumerate a safe device inventory and select by opaque id.
+USB/smartcard/serial/parallel access is deployment policy, never user-supplied raw device path unless caller is privileged. Enumerate a safe device inventory and select by opaque id. Driver-free flash-drive redirection uses policy-gated RDPDR host-drive aliases rather than WinUSB/URBDRC host driver binding.
 
 Custom VC/DVC and external helper execution are disabled by default. Do not expose `/rdp2tcp` or arbitrary executable path to untrusted browser clients.
 

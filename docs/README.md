@@ -6,20 +6,26 @@
 
 ## 1. Что готово и какой вариант выбрать
 
-Текущий публичный набор **0.7.0** включает четыре Node.js адаптера, два native
-runtime и standalone web-сервер с установщиками Windows/Linux. Все десять npm
-архивов, пять GitHub Releases, независимые Windows/Linux consumers и финальные
-установщики проверены. Это не завершение всей исходной V1-программы.
+Текущий публичный набор **0.8.0** включает ограниченный connection-core, proxy,
+TLS/доверие сертификатам, пересоздание worker, idle-timeout, снятие ввода и
+диагностическое логирование, а также четыре Node.js адаптера, два native runtime
+и standalone web-сервер с установщиками Windows/Linux. Все десять npm архивов
+latest 0.8.0 с совпадающими SRI и provenance metadata, пять GitHub Releases и
+финальные установщики проверены; fresh public registry-only consumers и
+Astra/RED OS upgrades на финальных public bytes проходят, а prepublication
+exact-archive consumers остаются отдельно помеченным evidence. Это не
+завершение всей исходной V1-программы; явные ограничения CON-03/CON-05 и более
+широкие V1-профили остаются открытыми.
 
 | Нужный результат | Основной документ |
 | --- | --- |
-| Принятые возможности и ограничения 0.7.0 | [Публичная приёмка](RELEASE_0_7_0.md#public-delivery), [инвентаризация устройств](../DEVICE_REDIRECTION.md), [управляемые файлы и RDP-диски](FILES.md) |
+| Принятые возможности и ограничения 0.8.0 | [Публичная приёмка](RELEASE_0_8_0.md#public-delivery), [инвентаризация устройств](../DEVICE_REDIRECTION.md), [управляемые файлы и RDP-диски](FILES.md) |
 | Выбор адаптера или отдельного сервера | [Framework selection](FRAMEWORK_SELECTION.md), [Standalone](STANDALONE.md) |
 | Список оставшихся задач | [TODO](../TODO.md) |
 | Версии и история | [Version policy](VERSIONING.md), [Changelog](../CHANGELOG.md) |
 
 0.2.3 — архивный принятый snapshot с частичной npm-публикацией. Семь старых JS
-версий намеренно не допубликовываются; используйте полный 0.7.0. Исходники,
+версий намеренно не допубликовываются; используйте полный 0.8.0. Исходники,
 тег и принятые архивы сохранены. [Решение пользователя](ITERATION_458.md).
 
 ## 2. Встраивание в приложение
@@ -46,7 +52,7 @@ Koa/Hono/Next.js не объявлены принятыми адаптерами
 [Установка и обслуживание](STANDALONE_INSTALL.md) — короткая инструкция для
 готовых архивов и служб. [Standalone](STANDALONE.md) описывает целевые сценарии,
 JWT, allowed targets, reverse proxy и точный контракт.
-[Скачать дистрибутивы](https://github.com/SensNyaha/freerdp-browser-bridge/releases/tag/v0.7.0).
+[Скачать дистрибутивы](https://github.com/SensNyaha/freerdp-browser-bridge/releases/tag/v0.8.0).
 
 | Формат | Инструкция |
 | --- | --- |

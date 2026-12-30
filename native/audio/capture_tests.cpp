@@ -57,15 +57,17 @@ TEST_CASE("Microphone source bounds capture format packet projection and exhaust
   PcmCaptureSource source;
   REQUIRE_FALSE(source.start(1));
   REQUIRE(source.read().status == CaptureStatus::inactive);
-  for (const auto channels : {std::uint16_t{1}, std::uint16_t{2}}) {
-    for (const auto frames : {std::size_t{1}, std::size_t{960}, std::size_t{4800}}) {
-      REQUIRE(source.configure({48000, channels, 16}, frames));
-      REQUIRE(source.frames_per_packet() == frames);
-      REQUIRE(source.format() == PcmFormat{48000, channels, 16});
+  for (const auto rate : {std::uint32_t{48000}, std::uint32_t{44100}})
+    for (const auto channels : {std::uint16_t{1}, std::uint16_t{2}}) {
+      for (const auto frames : {std::size_t{1}, std::size_t{960}, std::size_t{4800}}) {
+        REQUIRE(source.configure({rate, channels, 16}, frames));
+        REQUIRE(source.frames_per_packet() == frames);
+        REQUIRE(source.format() == PcmFormat{rate, channels, 16});
+      }
     }
-  }
-  for (const auto format : {PcmFormat{44100, 2, 16}, PcmFormat{48000, 0, 16},
-                            PcmFormat{48000, 3, 16}, PcmFormat{48000, 2, 8}})
+  for (const auto format : {PcmFormat{32000, 2, 16}, PcmFormat{96000, 2, 16},
+                            PcmFormat{48000, 0, 16}, PcmFormat{48000, 3, 16},
+                            PcmFormat{48000, 2, 8}})
     REQUIRE_FALSE(source.configure(format, 960));
   for (const auto frames :
        {std::size_t{0}, std::size_t{4801}, (std::numeric_limits<std::size_t>::max)()})
@@ -249,4 +251,69 @@ TEST_CASE("Microphone source partial callback pads exactly and rebuffer restores
   REQUIRE(source.stats().queue.queued_frames == 960);
   REQUIRE(source.submit({1, 60000, false, two}) == CaptureStatus::accepted);
   REQUIRE(source.read().discontinuity);
+}
+
+TEST_CASE("Microphone source resamples 48 kHz browser packets to 44.1 kHz AUDIN projection") {
+  auto ramp = [](std::int16_t base, std::int16_t step) {
+    std::vector<std::uint8_t> bytes(PcmCaptureSource::packet_bytes);
+    for (std::size_t i = 0; i < PcmCaptureSource::packet_frames; ++i) {
+      const auto left = static_cast<std::int16_t>(base + static_cast<std::int32_t>(i) * step);
+      const auto right = static_cast<std::int16_t>(-base - static_cast<std::int32_t>(i) * step);
+      bytes[i * 4] = static_cast<std::uint8_t>(left);
+      bytes[i * 4 + 1] = static_cast<std::uint8_t>(static_cast<std::uint16_t>(left) >> 8);
+      bytes[i * 4 + 2] = static_cast<std::uint8_t>(right);
+      bytes[i * 4 + 3] = static_cast<std::uint8_t>(static_cast<std::uint16_t>(right) >> 8);
+    }
+    return bytes;
+  };
+  const auto expected = [](std::size_t n, std::int16_t base, std::int16_t step) {
+    const auto position = n * 160U;
+    const auto frame = position / 147U;
+    const auto fraction = position % 147U;
+    const auto first = static_cast<std::int32_t>(base) + static_cast<std::int32_t>(frame) * step;
+    const auto difference = static_cast<std::int32_t>(step);
+    const auto value = first + difference * static_cast<std::int32_t>(fraction) / 147;
+    return static_cast<std::int16_t>(value);
+  };
+  PcmCaptureSource source;
+  REQUIRE(source.configure({44100, 2, 16}, 882));
+  REQUIRE(source.format() == PcmFormat{44100, 2, 16});
+  REQUIRE(source.start(1));
+  REQUIRE(source.submit({1, 0, true, ramp(1000, 20)}) == CaptureStatus::accepted);
+  REQUIRE(source.submit({1, 20000, false, ramp(2000, 15)}) == CaptureStatus::accepted);
+  REQUIRE(source.stats().queue.queued_frames == 1764);
+  for (std::uint16_t packet = 0; packet < 2; ++packet) {
+    const auto output = source.read();
+    REQUIRE(output.bytes.size() == 882 * 4);
+    REQUIRE(output.frames == 882);
+    REQUIRE(output.silence_frames == 0);
+    REQUIRE(output.discontinuity == (packet == 0));
+    for (std::size_t i = 0; i < 882; ++i) {
+      const auto left = static_cast<std::uint16_t>(expected(i, packet == 0 ? 1000 : 2000,
+                                                           packet == 0 ? 20 : 15));
+      const auto right = static_cast<std::uint16_t>(static_cast<std::int16_t>(
+          -(packet == 0 ? 1000 : 2000) - expected(i, 0, packet == 0 ? 20 : 15)));
+      const auto at = i * 4;
+      REQUIRE((static_cast<std::uint16_t>(output.bytes[at]) |
+               (static_cast<std::uint16_t>(output.bytes[at + 1]) << 8)) == left);
+      REQUIRE((static_cast<std::uint16_t>(output.bytes[at + 2]) |
+               (static_cast<std::uint16_t>(output.bytes[at + 3]) << 8)) == right);
+    }
+  }
+  REQUIRE(source.stats().queue.queued_frames == 0);
+  source.stop();
+
+  PcmCaptureSource mono;
+  REQUIRE(mono.configure({44100, 1, 16}, 882));
+  REQUIRE(mono.start(1));
+  REQUIRE(mono.submit({1, 0, true, samples(1000, 3000)}) == CaptureStatus::accepted);
+  REQUIRE(mono.submit({1, 20000, false, samples(1000, 3000)}) == CaptureStatus::accepted);
+  const auto output = mono.read();
+  REQUIRE(output.bytes.size() == 882 * 2);
+  REQUIRE(output.frames == 882);
+  for (std::size_t i = 0; i < 882; ++i) {
+    REQUIRE((static_cast<std::uint16_t>(output.bytes[i * 2]) |
+             (static_cast<std::uint16_t>(output.bytes[i * 2 + 1]) << 8)) == 2000);
+  }
+  mono.stop();
 }

@@ -11,9 +11,13 @@ const sample = {
   encodeMaxUs: 35000,
   maxReadBatch: 64,
   maxReadBatchUs: 5000,
+  paintToSendFrames: 12,
+  paintToSendMeanUs: 18000,
+  paintToSendP95Us: 26000,
+  paintToSendMaxUs: 28000,
 };
 
-test('preview pipeline evidence projects eight native scalars and owns its snapshot', async () => {
+test('preview pipeline evidence projects twelve native scalars and owns its snapshot', async () => {
   const reply = { ...sample, private: 'synthetic-private-native-data' };
   let calls = 0;
   const result = await readViewerPipelineObservation({
@@ -73,6 +77,16 @@ test('preview pipeline rejects missing unsafe negative and inconsistent scalar e
     { ...sample, encodeMeanUs: sample.encodeMaxUs + 1 },
     { ...sample, encodeP95Us: sample.encodeMaxUs + 1 },
     { ...sample, maxReadBatch: sample.rdpChecks + 1 },
+    { ...sample, paintToSendFrames: sample.encodedFrames + 1 },
+    { ...sample, paintToSendMeanUs: sample.paintToSendMaxUs + 1 },
+    { ...sample, paintToSendP95Us: sample.paintToSendMaxUs + 1 },
+    {
+      ...sample,
+      paintToSendFrames: 0,
+      paintToSendMeanUs: 1,
+      paintToSendP95Us: 0,
+      paintToSendMaxUs: 0,
+    },
   );
   for (const reply of invalid)
     assert.equal(

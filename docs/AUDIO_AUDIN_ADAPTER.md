@@ -49,3 +49,12 @@ This strict device can refuse that inconsistent fallback. The future channel
 guard must negotiate consistent supported PCM directly; compressed format/DSP
 fallback is not established by these fixtures. audin_receive_wave_data returns
 success while detached, so real delivery requires separate transport readiness.
+
+## Current update - iteration 546 (48/44.1 kHz capture device)
+
+AudinSource accepts consistent PCM16 mono/stereo at 48000 or 44100 Hz,
+validates average bytes per second and alignment against the selected rate, and
+projects negotiated mono/stereo while retaining the selected format for receiver
+callbacks. New configuration, projection and Open/callback fixtures pass for
+44.1 kHz. Live named Windows Server 2022 evidence is in
+[Iteration 546](ITERATION_546.md).
