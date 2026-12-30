@@ -482,7 +482,7 @@ test('blocked control backpressure terminates the slow socket and retains one do
     blocked.once('close', (code) => {
       close = code;
     });
-    for (let i = 0; i < 8000 && close === undefined; ++i)
+    for (let i = 0; i < 24000 && close === undefined; ++i) {
       workers[0].emit(
         'cursor',
         cursorState({
@@ -491,6 +491,9 @@ test('blocked control backpressure terminates the slow socket and retains one do
           y: i % 400,
         }),
       );
+      if (i % 512 === 511)
+        await new Promise((resolveTurn) => setImmediate(resolveTurn));
+    }
     await delay(100);
     if (close === undefined) blocked._socket.resume();
     await eventually(() => close !== undefined, 5000);
