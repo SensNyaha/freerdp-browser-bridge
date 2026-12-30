@@ -152,7 +152,11 @@ test(
           });
         }
       }
-      const worker = new RaceWorker({ workerPath, runtimeRoot });
+      const worker = new RaceWorker({
+        workerPath,
+        runtimeRoot,
+        ipcTransport: 'framed-pipes',
+      });
       const connectConfig = {
         target: { host: 'synthetic.invalid', port: 3389 },
         auth: { username: 'synthetic', password: 'fixture-only-secret' },
