@@ -4,22 +4,48 @@ Product release versions follow [the version policy](docs/VERSIONING.md).
 
 ## Unreleased
 
-Scoped **0.9.0** release preparation is in progress on candidate
-`release/0.9.0` from shared `master` `9b0d2d1`. Public stable remains **0.8.0**
-and published 0.8.0 artifacts/tags stay immutable. Candidate scope, named
-claims, limitations and open V1 gates are recorded in
+No changes after the 0.9.1 release.
+
+## 0.9.1 - 2026-12-30
+
+Patch release fixing the retained 0.9.0 public Windows MSI qualification
+regression. Ordinary Windows workers once again use native SSPI; WinPR SSPI
+(`WINPR_NATIVE_SSPI=0`) and the bundled OpenSSL legacy provider
+(`OPENSSL_MODULES`) are enabled only for restricted-admin workers. Direct
+`WorkerProcess` callers select restricted-admin at `start({ restrictedAdmin: true })`;
+ordinary Windows Server NLA/loopback connections no longer fail with
+`RDP_CONNECT_FAILED` after the accepted certificate prompt. Prepublication
+gates pass (full `pnpm check` 1438/303/0/0, Windows CTest 56/56, GCC 8.3 CTest
+57/57, exact archives/locks, 4/4 exact consumers, SBOM/secret/dry-run audits
+and local standalone candidates); see
+[RELEASE_0_9_1.md](docs/RELEASE_0_9_1.md). Published 0.9.0 and 0.8.0
+tags/artifacts remain immutable; V1 limitations stay open.
+
+## 0.9.0 - 2026-12-30
+
+Scoped **0.9.0** was prepared on `release/0.9.0` from shared `master` `9b0d2d1`
+and is publicly released: five GitHub Releases/tags and all ten exact npm
+packages are public/latest with matching SRI and provenance subject digests;
+hosted public source CI and standalone build/verify/publish pass, and the seven
+final public standalone files, manifest and checksum list were downloaded and
+hash-verified. Public 0.8.0 artifacts/tags remain immutable. Candidate scope,
+named claims, limitations and open V1 gates are recorded in
 [RELEASE_0_9_0.md](docs/RELEASE_0_9_0.md). The explicit standalone upgrade
 predecessor is **v0.8.0**; future unassigned minors (for example 0.10.0) still
-refuse. The ten manifests and CMake/native project are aligned at 0.9.0 on the
-unpublished branch, exact local archives were built from clean `811d616`, and
-both standalone production locks are bound to those archives (Iteration 557).
-Iteration 558 closes local prepublication verification: full versioned
-`pnpm check` 1437 passed / 303 skipped / 0 failed / 0 cancelled (1740 total),
-exact-archive Windows consumers 4/4, SBOM/known-secret audits, ten npm
-dry-runs, and Windows standalone candidates/lifecycle checks pass. Public
-GitHub/npm publication remains the separate next step; no 0.9.0 tag or public
-archive exists at this checkpoint. [Iteration 556](docs/ITERATION_556.md)
-records the baseline and seed controls.
+refuse. The ten manifests and CMake/native project are aligned at 0.9.0, exact
+local archives were built from clean `811d616`, and both standalone production
+locks are bound to those archives (Iteration 557). Iteration 558 closes local
+prepublication verification: full versioned `pnpm check` 1437 passed / 303
+skipped / 0 failed / 0 cancelled (1740 total), exact-archive Windows consumers
+4/4, SBOM/known-secret audits, ten npm dry-runs, and Windows standalone
+candidates/lifecycle checks pass. Iteration 559 records public delivery,
+exact public hashes/provenance and the retained post-publication exact Windows
+MSI qualification failure: the 0.9.0 worker forces `WINPR_NATIVE_SSPI=0`, and
+Windows Server 2025 loopback NLA fails with `RDP_CONNECT_FAILED` after an
+accepted certificate prompt; a diagnostic native-SSPI override passes the same
+installed flow. Public 0.9.0 bytes are not replaced; the correction requires a
+separate aligned release. [Iteration 556](docs/ITERATION_556.md) records the
+baseline and seed controls.
 
 - Add policy-gated, driver-free RDPDR host-drive redirection for trusted
   directories and removable-volume roots (Iteration 550): trusted

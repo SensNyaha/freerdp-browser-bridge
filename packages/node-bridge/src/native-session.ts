@@ -491,7 +491,9 @@ export class NativeSessionWorker implements SessionWorker {
       )
         throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
       signal.addEventListener('abort', abort, { once: true });
-      const build = await this.worker.start();
+      const build = await this.worker.start({
+        restrictedAdmin: restrictedAdmin !== undefined,
+      });
       if (gatewayRoute && !build.capabilities.rdpGateway)
         throw new SessionError('RDP_SETTING_NOT_IMPLEMENTED');
       if (restrictedAdmin && !build.capabilities.rdpRestrictedAdmin)

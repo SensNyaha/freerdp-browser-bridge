@@ -1,16 +1,21 @@
 # Standalone service and installers
 
-Standalone **0.8.0** is publicly released: ten exact npm packages, five GitHub
-Releases and MSI/DEB/RPM/ZIP/TGZ/source companions. Final public hosted Windows
-Server 2025 and Ubuntu 24.04 builds, installed 0.7.0-to-0.8.0 upgrades,
-lifecycle checks and post-publication Windows MSI resource qualification pass.
-Final public DEB/RPM also pass installed 0.7.0-to-0.8.0 upgrades on Astra Linux
-1.7.5 and RED OS 7.3, with service-account inventory, native TLS, non-root
-service, crash recovery, configuration retention and uninstall. Fresh public
-registry-only consumers and prepublication exact-archive/candidate evidence are
-recorded separately in the release acceptance.
-[Release acceptance and limits](RELEASE_0_8_0.md#public-delivery).
-[Download 0.8.0](https://github.com/SensNyaha/freerdp-browser-bridge/releases/tag/v0.8.0).
+Standalone **0.9.0** is publicly released: ten exact npm packages, five GitHub
+Releases and seven final MSI/DEB/RPM/ZIP/TGZ/source companion files plus
+manifest and checksum list. Hosted Windows Server 2025 and Ubuntu 24.04 builds,
+installed 0.8.0-to-0.9.0 upgrades, lifecycle checks, aggregate verification and
+publication pass; final public files were downloaded and hash-verified. The
+separate post-publication exact Windows MSI resource qualification **fails** on
+Windows Server 2025 loopback NLA with `RDP_CONNECT_FAILED` after an accepted
+certificate prompt; diagnostics isolate the forced `WINPR_NATIVE_SSPI=0`
+environment in 0.9.0 and a diagnostic native-SSPI override passes. Public 0.9.0
+bytes remain immutable; this gate stays open for a separate aligned follow-up
+release.
+[Release acceptance, public hashes and limits](RELEASE_0_9_0.md#public-delivery).
+[Download 0.9.0](https://github.com/SensNyaha/freerdp-browser-bridge/releases/tag/v0.9.0).
+The 0.8.0 hosted standalone, installed upgrades, post-publication qualification
+and public DEB/RPM Astra Linux 1.7.5/RED OS 7.3 evidence remain in
+[the 0.8.0 acceptance](RELEASE_0_8_0.md#public-delivery).
 For ready-made distributions, start with the concise
 [installation and operations guide](STANDALONE_INSTALL.md).
 

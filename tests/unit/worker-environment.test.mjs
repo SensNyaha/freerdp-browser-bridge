@@ -14,10 +14,17 @@ const source = {
   UNRELATED_SECRET: 'sentinel-SECRET-do-not-pass',
 };
 
-test('worker environment keeps only bounded platform variables and Windows restricted-admin provider paths', () => {
+test('worker environment keeps ordinary Windows workers on native SSPI and sets WinPR provider paths only for restricted-admin', () => {
   const workerPath = resolve('build/bundled/rdp-worker.exe');
-  const env = workerEnvironment('win32', workerPath, source);
-  assert.deepEqual(env, {
+  const ordinary = workerEnvironment('win32', workerPath, source);
+  assert.deepEqual(ordinary, {
+    SystemRoot: 'C:\\Windows',
+    WINDIR: 'C:\\Windows',
+    PATH: '/usr/bin',
+    LD_LIBRARY_PATH: '/opt/lib',
+  });
+  const restrictedAdmin = workerEnvironment('win32', workerPath, source, true);
+  assert.deepEqual(restrictedAdmin, {
     SystemRoot: 'C:\\Windows',
     WINDIR: 'C:\\Windows',
     PATH: '/usr/bin',
@@ -25,6 +32,12 @@ test('worker environment keeps only bounded platform variables and Windows restr
     WINPR_NATIVE_SSPI: '0',
     OPENSSL_MODULES: dirname(workerPath),
   });
+  assert.equal(Object.hasOwn(ordinary, 'WINPR_NATIVE_SSPI'), false);
+  assert.equal(Object.hasOwn(ordinary, 'OPENSSL_MODULES'), false);
+  assert.throws(
+    () => workerEnvironment('win32', workerPath, source, 'true'),
+    /Invalid worker environment mode/,
+  );
 });
 
 test('Linux worker environment exposes the installed OpenSSL legacy provider only when present', async () => {

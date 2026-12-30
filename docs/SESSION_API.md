@@ -254,10 +254,14 @@ worker replacement. The worker advertises `rdpRestrictedAdmin` in HELLO and
 `RDP_SETTING_NOT_IMPLEMENTED`. CONFIGURE schema 22 carries only the credential
 mode; the password or NT hash travels only in the private SECRET message, is
 redacted from native logs and wiped after connect settles. There is no
-argv/environment/error/metric disclosure. Windows workers force WinPR SSPI and
-the bundled legacy provider path through non-secret sanitized environment
-variables (`WINPR_NATIVE_SSPI=0`, `OPENSSL_MODULES=<worker directory>`); Linux
-workers set `OPENSSL_MODULES=<prefix>/lib/ossl-modules` only when the installed
+argv/environment/error/metric disclosure. Ordinary Windows workers keep native
+SSPI; only restricted-admin workers set WinPR SSPI and the bundled legacy
+provider path through non-secret sanitized environment variables
+(`WINPR_NATIVE_SSPI=0`, `OPENSSL_MODULES=<worker directory>`). `NativeSessionWorker`
+passes that mode automatically; direct `WorkerProcess` callers must start with
+`start({ restrictedAdmin: true })` before a restricted-admin Windows connection
+(otherwise connect refuses with `RDP_SETTING_NOT_IMPLEMENTED`). Linux workers
+set `OPENSSL_MODULES=<prefix>/lib/ossl-modules` only when the installed
 `legacy.so` exists and retain `HOME` for FreeRDP settings. Live verification
 against a Windows 10 target joined to a Samba AD domain passes both
 restricted-admin password and NT-hash modes for a domain administrator (including

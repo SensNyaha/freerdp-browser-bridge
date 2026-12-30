@@ -1,8 +1,8 @@
-# Accepted 0.9.0 delivery
+# Accepted 0.9.1 delivery
 
-Upstream: v0.9.0, 880930d1cf9ffb90811ccf952a2db1ca6528a62d. GitHub: SensNyaha/freerdp-browser-bridge.
+Upstream: v0.9.1, b6f2ab475ca3eb8d82301089323692d7d9164ebf. GitHub: SensNyaha/freerdp-browser-bridge.
 
-Push main and the annotated v0.9.0 tag with an ordinary fast-forward push. Preserve existing public history and immutable tags.
+Push main and the annotated v0.9.1 tag with an ordinary fast-forward push. Preserve existing public history and immutable tags.
 
 The exact accepted archives stay in the sibling release-assets folder, outside Git. After the repository/workflow exists, configure npm Trusted Publishing with owner SensNyaha, this repository and npm-publish.yml, allowing direct npm publish. Then upload the checked assets through the bootstrap release helper. No manual per-package publishing token is used by CI.
 

@@ -1,61 +1,61 @@
 {
   "schema": 1,
   "kind": "core",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "repository": "SensNyaha/freerdp-browser-bridge",
   "upstream": {
-    "tag": "v0.9.0",
-    "commit": "880930d1cf9ffb90811ccf952a2db1ca6528a62d",
-    "acceptance": "docs/RELEASE_0_9_0.md"
+    "tag": "v0.9.1",
+    "commit": "b6f2ab475ca3eb8d82301089323692d7d9164ebf",
+    "acceptance": "docs/RELEASE_0_9_1.md"
   },
   "packages": [
     {
       "name": "@freerdp-bridge/runtime-win32-x64",
-      "version": "0.9.0",
-      "archive": "freerdp-bridge-runtime-win32-x64-0.9.0.tgz",
+      "version": "0.9.1",
+      "archive": "freerdp-bridge-runtime-win32-x64-0.9.1.tgz",
       "bytes": 7198105,
-      "sha256": "ac7fa784187503b8fb973ba188a6194edf1c23e6ece874dca87d05acbc9f0281",
-      "integrity": "sha512-eEawN4PiMH6GopgnAaIqwdXMmdEsHwxPpV6lS2FU5QXWGDHjZ075xXNnmChvm8pyDvK+dvEI3JmmgbiUOZJVDg=="
+      "sha256": "9e7974cd54f8535022f007cbd1459e47b6e28f4a3f8bcb04d5db11e1fbb088d6",
+      "integrity": "sha512-RiwZIqCCwvHaSY7FFaj3d/cO13ceVBe3G5ke2lmoG6FFHsNPn5crQpqlGmvv7mCGepKPJElFEIpWLyJL0b2eWg=="
     },
     {
       "name": "@freerdp-bridge/runtime-linux-x64-gnu",
-      "version": "0.9.0",
-      "archive": "freerdp-bridge-runtime-linux-x64-gnu-0.9.0.tgz",
-      "bytes": 76905309,
-      "sha256": "760beafae0ae5e1e07a993d59a1958cacb8e98ff278df089ce5740b22a232df7",
-      "integrity": "sha512-Me9BG3GhREnkIVjcoVszP8P8KfGOHNE2k8J2TqRQVQWifJEEWTOSRuzASJ/VxRNhPUI3igc6EEI2EqrJZ98NLA=="
+      "version": "0.9.1",
+      "archive": "freerdp-bridge-runtime-linux-x64-gnu-0.9.1.tgz",
+      "bytes": 76905412,
+      "sha256": "faa6a40c7185261aba967c0c755b0170e683f718ebf944b0c71c0fe45cf4293c",
+      "integrity": "sha512-FqZVlqE0pDmElZANo1eD1uUQ5KeSlA1wjCUdUvTVUMLegsgwrXRV8lO46hVg9QYD4WHs3gu3A3/Jt1GZlF6KHw=="
     },
     {
       "name": "@freerdp-bridge/protocol",
-      "version": "0.9.0",
-      "archive": "freerdp-bridge-protocol-0.9.0.tgz",
+      "version": "0.9.1",
+      "archive": "freerdp-bridge-protocol-0.9.1.tgz",
       "bytes": 75562,
-      "sha256": "d0486aeb6973fa3ae0e6b7643cf3c7f6e391e3c46ab423d22310ee0711e4c3b6",
-      "integrity": "sha512-+HSW5AUNx79+wAbOl7J4hxClT8MuV7hs87D+wJPcAbyC3k4C5oYoUY0zsazZyWkb0sSw9FRwDAy/M0N9IrwGgQ=="
+      "sha256": "bbba557191986947ed3905f7976e098d0eee06ec05c1219031f249d4266135c5",
+      "integrity": "sha512-oJ6DWatgmG3oqF1INC1hOqbaw3XgJc8d1y+HTQO5NqpSxwBWHYU+9eiP9XEN6z6aZQlvVqY9O/EGHi8Ezx3vSQ=="
     },
     {
       "name": "@freerdp-bridge/config",
-      "version": "0.9.0",
-      "archive": "freerdp-bridge-config-0.9.0.tgz",
+      "version": "0.9.1",
+      "archive": "freerdp-bridge-config-0.9.1.tgz",
       "bytes": 17013,
-      "sha256": "113fb3dfe2d9dec617f910334837107e8d45268fb106b092f87247c41d8655d5",
-      "integrity": "sha512-RivhJ9AJvffgHxqVoMWoqa1ANMLZAa+Tv75i+rj1xfYDEDFqd1jyl0+NyCwWvYAYONGMI/vhiTqbF8kAfuotjA=="
+      "sha256": "c3edf5a96f257c9d7f813b4a3889798065b8b093816c20dc6619da146298b378",
+      "integrity": "sha512-kCL046SAwR41twZISvC142176cezCn9ETHolYKkjKtaNEG1kXfIp13a+GTv6Ed8CUmabNEpA/Fino5oMSLc0JA=="
     },
     {
       "name": "@freerdp-bridge/node",
-      "version": "0.9.0",
-      "archive": "freerdp-bridge-node-0.9.0.tgz",
-      "bytes": 218096,
-      "sha256": "cf9a90d3780b24d6a91b1574bb580bd282e55d70bc4d4bcd443fed24e4164b87",
-      "integrity": "sha512-WwO2/VGHs1JD/LHrRRC92Pr4SMTZ+tUlgZiBOnvjuNbhdNA59o7dBZIdrWWZPjazUYTCynqrCkfG49S9iIQMAg=="
+      "version": "0.9.1",
+      "archive": "freerdp-bridge-node-0.9.1.tgz",
+      "bytes": 218595,
+      "sha256": "0320c0c7ad0a498cf7aa2b82093b33d132e5e03d1d7281debcb05f42c6a5a44d",
+      "integrity": "sha512-RaaaCm/3pMDhk0fQ4X9vKLR/lylvSM3z0ZsxV4Dcr7MN+5YgfaWG9f0Mg5y7Pz1eow818K+z5maWgNlGZuSHew=="
     },
     {
       "name": "@freerdp-bridge/api",
-      "version": "0.9.0",
-      "archive": "freerdp-bridge-api-0.9.0.tgz",
-      "bytes": 122858,
-      "sha256": "ccca72071124c4008c55c3f7c5634a02480617bbbe4cf1a7c4fefc9b23c795f0",
-      "integrity": "sha512-V+0yW1uez2AdrG1Iix8RLiaZZt3VXituAw4QcRu7BAZboQtSFs4zNdNH1pkjJwPMoQYf/I4ohQ14/hznanRN1Q=="
+      "version": "0.9.1",
+      "archive": "freerdp-bridge-api-0.9.1.tgz",
+      "bytes": 122860,
+      "sha256": "9c1fc416b101bfd827ba49cfd54ab48dc59e776f6aa72f6498a789cc7d1b2f39",
+      "integrity": "sha512-L+PJe5LsGK4qBsukOniulyY1mgFlcr9GNdduM0PzQGxMFv2pZDbCjGRphWey3ulaOWRtzAAbKqeAFvuwTslJVg=="
     }
   ],
   "sources": [
@@ -146,13 +146,13 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 53757,
-      "sha256": "a671e515222ef5c198e80caa03a95722027295bd6c524415e7ba6890322ce58c"
+      "bytes": 55243,
+      "sha256": "0efa1174608cbe697420504d30c5cc8bb690b66e8cc3df5fc79b35d53d9759e1"
     },
     {
       "path": "CMakeLists.txt",
       "bytes": 72569,
-      "sha256": "086f2b748d0c8c11b9fc7bced096b23f1646a6937b3b1ce989e0d824b06fd9f1"
+      "sha256": "20af42ffaa2e5ddecb14b148da61525500e9f0e2e56a3498a254b5b849d618c9"
     },
     {
       "path": "CMakePresets.json",
@@ -172,7 +172,7 @@
     {
       "path": "DELIVERY.md",
       "bytes": 1048,
-      "sha256": "ae0dad1c4c422cc1d898f8510897be5a5a384b2301e6c1317ab57a12bd44f983"
+      "sha256": "7d13ac0c66360d1de4cc6421131e3cd8ef0541b60b826af401a4001a36d0ca49"
     },
     {
       "path": "DEVICE_REDIRECTION.md",
@@ -211,8 +211,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 6565,
-      "sha256": "b7e06145ba3146a0bc07ffb882869a97d6415d3acc9f69c01963e49be1fa3aa2"
+      "bytes": 7470,
+      "sha256": "9aa56734aff9d340f5519e75956b655ba52d56237343946c3fef675d0cf41e88"
     },
     {
       "path": "SECURITY.md",
@@ -241,8 +241,8 @@
     },
     {
       "path": "TODO.md",
-      "bytes": 317443,
-      "sha256": "1172739325396dbf810d3dcba4fd2041c9a2c381eb3b4cc4f93ed839d2cdf978"
+      "bytes": 318905,
+      "sha256": "d3dbbfd7d5a738e7e1e58e3ed351974bba9e7b2b18e6206a6dccf332d0426f38"
     },
     {
       "path": "TRACEABILITY.md",
@@ -262,7 +262,7 @@
     {
       "path": "apps/bridge-api/package.json",
       "bytes": 1033,
-      "sha256": "e377b223881502f522c183ee0f2870c0b0ad2eef1b2ba07ba084349c79b4335c"
+      "sha256": "68c21b510d7e98db47e10fc6310089d75a92bb274adfb481aec39972c30bc553"
     },
     {
       "path": "apps/bridge-api/src/audio.ts",
@@ -557,7 +557,7 @@
     {
       "path": "apps/standalone/package.json",
       "bytes": 464,
-      "sha256": "c26192be4ee5751d4af67a90f97c4912579ff6a8e4352a473bca3b5fbe326315"
+      "sha256": "8f4004089ab58035858121d322be895649e7fe69712a7e5136ef581a9b2ae930"
     },
     {
       "path": "apps/standalone/src/auth.ts",
@@ -821,8 +821,8 @@
     },
     {
       "path": "docs/CONNECTION_CORE.md",
-      "bytes": 18117,
-      "sha256": "a4b7811f9c10b8a69ddba68b2ab04225a17b92a0c3c2222bffc0c51ff4c2cb62"
+      "bytes": 18313,
+      "sha256": "4848f3aab5b3efc406fc3779a8e86051084e496e5e5765a71b6ddd627b0f39d3"
     },
     {
       "path": "docs/CONTAINER_DEVICE_MAPPINGS.md",
@@ -846,8 +846,8 @@
     },
     {
       "path": "docs/DEVELOPMENT.md",
-      "bytes": 176904,
-      "sha256": "de80d7136f0edc45063eee3fd375c50d2378f99873f21d40f059652953d5fb83"
+      "bytes": 177300,
+      "sha256": "73dfe1b23bdf091352c51037c6c86a0841fc2245c9ecb8db487a5b77dcacab9f"
     },
     {
       "path": "docs/DIRTY_REGIONS.md",
@@ -1555,6 +1555,11 @@
       "sha256": "c29ed88674d840c1d13835271f0db350989be819f637e2e9707f3eb0c3c6a584"
     },
     {
+      "path": "docs/ITERATION_559.md",
+      "bytes": 8272,
+      "sha256": "7d0263f5dbe3b6738d730ed56ab3efa3672ae14325c53b93b184a263308aee19"
+    },
+    {
       "path": "docs/LAB_STATUS.md",
       "bytes": 11164,
       "sha256": "a1e430c754609336cbcf0451961444a3f65914247136e2ccc7905b5c5542e95a"
@@ -1781,8 +1786,8 @@
     },
     {
       "path": "docs/NPM_PUBLISHING.md",
-      "bytes": 20915,
-      "sha256": "d7f0666be3c9b20e1f68ac3b30a47b5b853c76bb1c9bb48f08e393bea042167b"
+      "bytes": 21357,
+      "sha256": "9eec3bdefc75311fd1fa25cf516b156b0428962b5ef119bdbd25ab6b2cb78575"
     },
     {
       "path": "docs/NPM_TRUSTED_PUBLISHING.md",
@@ -1881,8 +1886,13 @@
     },
     {
       "path": "docs/RELEASE_0_9_0.md",
-      "bytes": 17149,
-      "sha256": "3e20a7cae1534c8d6e9e29750042c33b3de95701c7285138ea19515fbaceb75d"
+      "bytes": 29072,
+      "sha256": "00d95e18726a942e4e5b463b0ddb42423bb6c7e54f740fcd2c6d7bedb1a36691"
+    },
+    {
+      "path": "docs/RELEASE_0_9_1.md",
+      "bytes": 7442,
+      "sha256": "c027dc6314abae811d90bb51920304a161c4a051a3762d61787d6340d66650ac"
     },
     {
       "path": "docs/RUNTIME_RECOVERY.md",
@@ -1896,8 +1906,8 @@
     },
     {
       "path": "docs/SESSION_API.md",
-      "bytes": 36595,
-      "sha256": "05a351ebc81b385730c610bbe5fc4bb969bdd6944b43d805ae22b1916e2ccfd3"
+      "bytes": 36895,
+      "sha256": "6bcc2f5463fbffeeae490be4ae647ae068238030f018a87563510806e4baff37"
     },
     {
       "path": "docs/SESSION_AUDIO.md",
@@ -1916,8 +1926,8 @@
     },
     {
       "path": "docs/STANDALONE.md",
-      "bytes": 29676,
-      "sha256": "7f3f10fa1d1eaf36283f6a9141e035b757d45093a532184370feeb0c614b8e4f"
+      "bytes": 30012,
+      "sha256": "55488128cbfe74420ec90ca50325e137cb8084b988bc8f9bf57004bdff2ab607"
     },
     {
       "path": "docs/STANDALONE_INSTALL.md",
@@ -1926,8 +1936,8 @@
     },
     {
       "path": "docs/V1_ACCEPTANCE_MATRIX.md",
-      "bytes": 58640,
-      "sha256": "dfd401f788fd67593281e1908f489ec8293d326560a188dc8cd21b8493a2a88a"
+      "bytes": 59498,
+      "sha256": "06b23c8426936a09c4e5a1d5484146b9e04d4009c69e9612efd700d96839d8f8"
     },
     {
       "path": "docs/V1_NEXT_STEPS.md",
@@ -1936,8 +1946,8 @@
     },
     {
       "path": "docs/VERSIONING.md",
-      "bytes": 26193,
-      "sha256": "282f2c1fd4db2c03623652448c97478d0abb3635a4dd1b4ca4ae5fcf8c586c3c"
+      "bytes": 26378,
+      "sha256": "e5f4f678e923362136adbb9b260a1e6b5342a570808b2cb05c33e4e7dbaa29b3"
     },
     {
       "path": "docs/VIDEO_QUALITY.md",
@@ -4932,7 +4942,7 @@
     {
       "path": "package.json",
       "bytes": 1913,
-      "sha256": "a86a12c5bb256a3a6e43ad291460d283df756b34174408e44d9d10673b5cf9c2"
+      "sha256": "84311cb1da6055bee088ac0c164fb6c421623f3a455cb0106ee371dabfbeb0f8"
     },
     {
       "path": "packages/config/LICENSE",
@@ -4947,7 +4957,7 @@
     {
       "path": "packages/config/package.json",
       "bytes": 514,
-      "sha256": "403873322e9bf44a7136fdabbdd2cfd3b84460a487c4a9c198a8253c1fe53be5"
+      "sha256": "42d893ac6dd5531adf991c4a7882faf8aacd646a9a8ad56092d619ed7c4a5360"
     },
     {
       "path": "packages/config/src/index.ts",
@@ -4972,7 +4982,7 @@
     {
       "path": "packages/express/package.json",
       "bytes": 721,
-      "sha256": "1445817d7c1826d183bdc52caf6d2282b24571d213eeb3ed3be70fec8a23f8d5"
+      "sha256": "19996f2f2ab0c2991642374d01710ebacbf3f1c17e266c65bbf50f4c80ddd276"
     },
     {
       "path": "packages/express/src/browser.ts",
@@ -5007,7 +5017,7 @@
     {
       "path": "packages/fastify/package.json",
       "bytes": 690,
-      "sha256": "6c2c01c0b03a36b2dc7fdce7cbb5a09b2ba126699925145b7e663bd7d78b8337"
+      "sha256": "087013466d904a26b3735b80f3f39182bf7fc4ab383e9822408dfb4e4c5bba04"
     },
     {
       "path": "packages/fastify/src/browser.ts",
@@ -5037,7 +5047,7 @@
     {
       "path": "packages/http/package.json",
       "bytes": 655,
-      "sha256": "f0da57d2a611ff1a50f9e8f1fa93998b96455eafce0ae3e3e2eea4ef8b8cfff7"
+      "sha256": "7e8519a92a4f7e222d6d6bdf07a7d058fc57af12567ded5ebf3569ca6444edae"
     },
     {
       "path": "packages/http/src/browser.ts",
@@ -5072,7 +5082,7 @@
     {
       "path": "packages/nestjs/package.json",
       "bytes": 785,
-      "sha256": "4a881eeb62bd564d941ad064c5c71d7e8764ce5b222d39adbb1abbc8cfb69019"
+      "sha256": "a7783f619c3fd909dacb4ce9b8f616fd377099a2368fdaffa6c9af2b18017953"
     },
     {
       "path": "packages/nestjs/src/browser.ts",
@@ -5107,7 +5117,7 @@
     {
       "path": "packages/node-bridge/package.json",
       "bytes": 568,
-      "sha256": "971961f4c67708a581e91d54967bf02936f85f134430a4614d95b62afdb4bfe2"
+      "sha256": "9841653278f592a632e2d932352b4109ea80ddd4a1a5b0771125a29c19f8ac49"
     },
     {
       "path": "packages/node-bridge/src/audio-source.ts",
@@ -5171,8 +5181,8 @@
     },
     {
       "path": "packages/node-bridge/src/index.ts",
-      "bytes": 124922,
-      "sha256": "96caa957e1be5c94780509ea0a2d46e54889e85a3f4e3eb65edd08dbab35d427"
+      "bytes": 125807,
+      "sha256": "0d38186792a41fe4dd5a20f589b3504c6c75a338dd23d411822b88a1f630f655"
     },
     {
       "path": "packages/node-bridge/src/ipc-selection.ts",
@@ -5201,8 +5211,8 @@
     },
     {
       "path": "packages/node-bridge/src/native-session.ts",
-      "bytes": 32406,
-      "sha256": "4c6644eba4ea254b03f1aba8c5a1fd61e47472701b4c572718cad3b69e4c4bc6"
+      "bytes": 32471,
+      "sha256": "e4d277f67ae6d2a5ea2f499cace902ad48e9217497b3ad46928acdfd8f926c33"
     },
     {
       "path": "packages/node-bridge/src/opus-delivery.ts",
@@ -5306,8 +5316,8 @@
     },
     {
       "path": "packages/node-bridge/src/worker-environment.ts",
-      "bytes": 1111,
-      "sha256": "698f161683e5a991097e6be8d8409177c2ab987f4447dfe93a3ea0c0b4edde72"
+      "bytes": 1347,
+      "sha256": "ee05f1fdcbc5e533ec0f2aadf41e3eaefeb7b2c8d2a0c0e8c81b66db3617326c"
     },
     {
       "path": "packages/node-bridge/src/worker-peer-scope.ts",
@@ -5332,7 +5342,7 @@
     {
       "path": "packages/protocol/package.json",
       "bytes": 456,
-      "sha256": "dc3cdcc58c2ac0a2cdd7ab3ba14b8f29f3d87ed34d930f7d348e05521fda8efb"
+      "sha256": "68d08ffd02bb124fc11b6e6444efbee148726dc3c5032218f46e622b93c84e53"
     },
     {
       "path": "packages/protocol/src/audio-reset.ts",
@@ -5501,13 +5511,13 @@
     },
     {
       "path": "packaging/standalone/locks/linux-x64-gnu.json",
-      "bytes": 28666,
-      "sha256": "8e86ab2b1ed6ccfb20b2b536dd4cd2759726b5932a07a52a59d30cd6798c27a5"
+      "bytes": 28714,
+      "sha256": "8c4817cf74a06d159956f3e7fdf851ed92fd2e48644642055d4c13a1925bd4ca"
     },
     {
       "path": "packaging/standalone/locks/win32-x64.json",
-      "bytes": 28318,
-      "sha256": "ee6e2fcd3fa7c5bc313bc634482c56c46f363e9824d1922236e6897f742b8a44"
+      "bytes": 28350,
+      "sha256": "096d60a29c3b8f0bbcd92674573e3045c793dfc0fd587a19e045330ad432fdbd"
     },
     {
       "path": "packaging/standalone/notices/README.md",
@@ -6241,13 +6251,13 @@
     },
     {
       "path": "scripts/standalone/release-preflight.mjs",
-      "bytes": 5265,
-      "sha256": "68c2336fafcbfda5217ffdde724345a1551df1c8623446a859fc50d0eef50ca8"
+      "bytes": 4977,
+      "sha256": "1dcebbf2bbfc74f2e525f2bf5686aa39f9851b7545852eddc7bb2cb366697368"
     },
     {
       "path": "scripts/standalone/release-publish.mjs",
-      "bytes": 5871,
-      "sha256": "3d3f5c1fb3567baa8c61bb66c108df00839bb29aae9005a67cb917c365a6b74c"
+      "bytes": 7800,
+      "sha256": "d86a89e9f51a98c5a17296d8714e71ec79f3a1a4eb2e00a491d3ed352e13baf3"
     },
     {
       "path": "scripts/standalone/release-verify.mjs",
@@ -7076,8 +7086,8 @@
     },
     {
       "path": "tests/integration/browser-spool.test.mjs",
-      "bytes": 17342,
-      "sha256": "3f7023c6aee627cfdec301f9ffec5485019b094d059325261a2d5106b9d00a31"
+      "bytes": 17449,
+      "sha256": "436cee630791025619f4aec45a209787d8b57d9d227a9100d33c2915c365d439"
     },
     {
       "path": "tests/integration/clipboard-budget.test.mjs",
@@ -7596,8 +7606,8 @@
     },
     {
       "path": "tests/integration/restricted-admin.test.mjs",
-      "bytes": 5081,
-      "sha256": "2c320e6f072fbb96b68fff15cdcfcced0ec8074da505c66a77655cd56aac1d96"
+      "bytes": 5106,
+      "sha256": "228169748dd92a1ed6e91d858fa3fea05db55669f892a3b2e9035fc9d6a6e571"
     },
     {
       "path": "tests/integration/runtime-ownership-worker.test.mjs",
@@ -7626,8 +7636,8 @@
     },
     {
       "path": "tests/integration/security-boundary.test.mjs",
-      "bytes": 5311,
-      "sha256": "8217cb14cf31918bb47cf9a091502cdc9acd0d51ef460fa45f0ebc34bbd1d3e1"
+      "bytes": 5554,
+      "sha256": "344c89ca705d966468273b1767df752339266fd0eeb97908e17f777f4dab3114"
     },
     {
       "path": "tests/integration/seqpacket-addon.test.mjs",
@@ -7706,8 +7716,8 @@
     },
     {
       "path": "tests/integration/worker.test.mjs",
-      "bytes": 19508,
-      "sha256": "df967b12fe01f95fbd25a9c427f496cd243f123c8ff62109cbbecee783162a01"
+      "bytes": 19569,
+      "sha256": "251ea001b5aaa04a170cebd30178b3f0bee61aed6d17cb5aba01d21296645c15"
     },
     {
       "path": "tests/packaging/api-runtime-probe.mjs",
@@ -7752,7 +7762,7 @@
     {
       "path": "tests/packaging/standalone-portable.test.mjs",
       "bytes": 17644,
-      "sha256": "35a6d5b91eeac1852582be1de6ad551479ec7218fe8547b3e7cc4fc1c9be0294"
+      "sha256": "01277849dd2024d3e9e8c7d2fef3adfb5d26dc2b5bc73383fe30711791d4016c"
     },
     {
       "path": "tests/packaging/standalone-rdp.mjs",
@@ -8756,8 +8766,8 @@
     },
     {
       "path": "tests/unit/standalone-release-publish.test.mjs",
-      "bytes": 12152,
-      "sha256": "c1c65bfc9146fdebe03d3c25ac209c17e1e3367c5c325891ac061148b21af1fb"
+      "bytes": 17617,
+      "sha256": "ef969ae15471d419732951207345ba0cbeb042f616c150d35f37d0866fb5c22f"
     },
     {
       "path": "tests/unit/standalone-resume-source.test.mjs",
@@ -8861,8 +8871,8 @@
     },
     {
       "path": "tests/unit/worker-environment.test.mjs",
-      "bytes": 2027,
-      "sha256": "4b000439abcbbe23e68a4f2e1721be9ea7ba4eabd2d5783016c32de28f2809aa"
+      "bytes": 2557,
+      "sha256": "40fd1fd5390640d5c7e15e3570f669890ccfab1b8327e5b0d519c1c6ee95bf9d"
     },
     {
       "path": "tests/unit/worker-peer-scope.test.mjs",

@@ -87,7 +87,7 @@ test(
           worker.on('certificate', (prompt) => prompts.push(prompt));
           worker.on('verified-peer', (peer) => peers.push(peer));
           try {
-            await worker.start();
+            await worker.start({ restrictedAdmin: true });
             await worker.connect(
               {
                 target: { host: '127.0.0.1', port: endpoint.port },

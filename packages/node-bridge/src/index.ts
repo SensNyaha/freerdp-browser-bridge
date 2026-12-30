@@ -254,6 +254,11 @@ export interface WorkerOptions {
   cpuWindowMs?: number;
 }
 
+export interface WorkerStartOptions {
+  /** Trusted direct-worker caller selects restricted-admin WinPR SSPI mode. */
+  readonly restrictedAdmin?: boolean;
+}
+
 type Status =
   | 'created'
   | 'starting'
@@ -351,6 +356,7 @@ export class WorkerProcess extends EventEmitter {
   private report: WorkerBuild | undefined;
   private connectionAttempted = false;
   private connectionRequested = false;
+  private restrictedAdminEnvironment = false;
   private proxiedConnection = false;
   private sshTunnel: SshJumpTunnel | undefined;
   private expectedPortActivity:
@@ -1393,8 +1399,18 @@ export class WorkerProcess extends EventEmitter {
       throw new WorkerError('RUNTIME_DIRECTORY_FAILED');
   }
 
-  async start(): Promise<WorkerBuild> {
+  async start(options: WorkerStartOptions = {}): Promise<WorkerBuild> {
     if (this.status !== 'created') throw new WorkerError('INVALID_STATE');
+    if (
+      !options ||
+      typeof options !== 'object' ||
+      Array.isArray(options) ||
+      Reflect.ownKeys(options).some((key) => key !== 'restrictedAdmin') ||
+      (options.restrictedAdmin !== undefined &&
+        typeof options.restrictedAdmin !== 'boolean')
+    )
+      throw new WorkerError('INVALID_OPTIONS');
+    const restrictedAdmin = options.restrictedAdmin === true;
     let settled!: () => void;
     this.startCompletion = new Promise<void>((done) => {
       settled = done;
@@ -1440,10 +1456,12 @@ export class WorkerProcess extends EventEmitter {
         this.packetOwner.on('error', () => this.fail('IPC_TRANSPORT_FAILED'));
         this.requireStarting();
       }
+      this.restrictedAdminEnvironment = restrictedAdmin;
       const env = workerEnvironment(
         process.platform,
         this.options.workerPath,
         process.env,
+        restrictedAdmin,
       );
       // Pinned Linux FreeRDP needs the existing HOME during settings creation.
       // Connection then selects private paths through the public settings API.
@@ -2703,6 +2721,12 @@ export class WorkerProcess extends EventEmitter {
     )
       throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
     if (restrictedAdmin && !this.report.capabilities.rdpRestrictedAdmin)
+      throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
+    if (
+      restrictedAdmin &&
+      process.platform === 'win32' &&
+      !this.restrictedAdminEnvironment
+    )
       throw new WorkerError('RDP_SETTING_NOT_IMPLEMENTED');
     // Reserve the single connection attempt immediately before the first await
     // (tunnel startup, CONFIGURE or SECRET replies). A second call must never

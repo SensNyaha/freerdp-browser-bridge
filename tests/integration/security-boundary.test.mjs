@@ -144,6 +144,13 @@ test(
           allowedEnvironment.includes(key),
           `unexpected env key ${key}`,
         );
+      if (process.platform === 'win32') {
+        assert.equal(
+          Object.hasOwn(environments[0], 'WINPR_NATIVE_SSPI'),
+          false,
+        );
+        assert.equal(Object.hasOwn(environments[0], 'OPENSSL_MODULES'), false);
+      }
       assert.equal(spawnargs.length, 1);
       for (const argument of spawnargs[0])
         assert.ok(

@@ -64,9 +64,12 @@ without the Gateway block and appends the credential mode; SECRET carries only
 the restricted-admin password or the 32 ASCII hex NT hash. Native settings map
 to FreeRDP restricted-admin, console-session and NLA flags plus `PasswordHash`
 for pass-the-hash, with both secrets redacted and wiped after connect settles.
-Windows workers run WinPR SSPI (`WINPR_NATIVE_SSPI=0`) with the bundled OpenSSL
-legacy provider (`OPENSSL_MODULES=<worker executable directory>`) so NTLM/MD4
-and the WinPR password-hash path work like Linux; Linux workers installed under
+Only restricted-admin Windows workers run WinPR SSPI (`WINPR_NATIVE_SSPI=0`)
+with the bundled OpenSSL legacy provider
+(`OPENSSL_MODULES=<worker executable directory>`) so NTLM/MD4 and the WinPR
+password-hash path work; ordinary Windows workers retain native SSPI for normal
+NLA/Windows Server compatibility (direct `WorkerProcess` callers select
+restricted-admin via `start({ restrictedAdmin: true })`). Linux workers installed under
 `<prefix>/bin` receive `OPENSSL_MODULES=<prefix>/lib/ossl-modules` only when
 `legacy.so` is present and retain sanitized `HOME`; these non-secret
 environment variables contain no credentials. Live Windows 10 RDP checks

@@ -1,20 +1,27 @@
 # TODO — implementation plan
 
-Current public capability release: **0.8.0**, scoped connection-core, proxy,
-TLS/trust, bounded reconnect, idle-timeout, input-release and diagnostic logging
-capabilities through the SDK, four adapters and standalone distributions.
-Private immutable `v0.8.0` is `f58edde`; the public core tag is `492ac33`. All
-ten exact npm packages are latest 0.8.0 with matching SRI and registry
-provenance metadata; all five OIDC workflows and GitHub Releases pass. Final
-hosted standalone run `51800413447` passes Windows Server 2025 and Ubuntu 24.04
-builds, installed 0.7.0-to-0.8.0 upgrades, publication and post-publication
-Windows MSI resource qualification. Seven final public standalone files are
-downloaded and hash-verified against manifest, Release digests and checksum
-list. Eight fresh public registry-only consumers and final public DEB/RPM
-Astra Linux 1.7.5/RED OS 7.3 0.7.0-to-0.8.0 upgrades pass on final public
-bytes. Prepublication exact-archive consumers, SBOM/secret/MSI-policy audits
-and native/compiler CTest remain separately recorded source/build evidence.
-[Public delivery, exact hashes and limits](docs/RELEASE_0_8_0.md#public-delivery).
+Current public capability release: **0.9.0**, scoped policy-gated driver-free
+RDPDR host-drive redirection plus accepted post-0.8.0 transport/redirection and
+named local/live capabilities through the SDK, four adapters and standalone
+distributions. Private immutable `v0.9.0` is `880930d`; public core tag
+`v0.9.0` remains `514d11e` and public main `2cb0fda` records hosted-only test
+fixture fixes plus the narrow standalone post-tag publisher guard. All ten
+exact npm packages are latest 0.9.0 with matching SRI and provenance subject
+digests; five GitHub Releases and all public source/standalone build/verify/
+publish runs pass. The seven final public standalone files, manifest and
+checksum list were downloaded and hash-verified.
+[Public delivery, exact hashes and limits](docs/RELEASE_0_9_0.md#public-delivery).
+**Open gate:** the post-publication exact Windows MSI resource qualification
+failed on Windows Server 2025 loopback NLA with `RDP_CONNECT_FAILED` after an
+accepted certificate prompt; diagnostics isolate `WINPR_NATIVE_SSPI=0` in
+0.9.0 and a diagnostic native-SSPI override passes. Public 0.9.0 bytes are
+immutable; the correction requires a separate aligned follow-up release. Fresh
+public registry-only consumer projects and final public DEB/RPM Astra/RED OS
+0.9.0 upgrades were not run. Prepublication exact-archive consumers,
+SBOM/secret/MSI-policy audits and native/compiler CTest remain separately
+recorded source/build evidence.
+[Historical 0.8.0 public delivery](docs/RELEASE_0_8_0.md#public-delivery)
+remains immutable and unchanged.
 CON-02 live Gateway closed for the named Windows Server 2022 RD Gateway HTTP
 same/separate profile with [Iteration 545](docs/ITERATION_545.md); RPC
 transport, PAA access-token and wider Windows Server profiles remain open.
@@ -49,23 +56,34 @@ closed on the shared branch with Iterations 514 and 513 (wider Windows Server
 OS profiles remain open); the immutable 0.8.0 release record keeps its original
 release-scope limitation.
 
-Release preparation (2026-12-30): candidate `release/0.9.0` was created from
+0.9.0 delivery (2026-12-30): candidate `release/0.9.0` was created from
 `master` `9b0d2d1`; scope, named host-drive/transport/redirection claims,
 limitations and open V1 gates are recorded in
 [RELEASE_0_9_0.md](docs/RELEASE_0_9_0.md). The explicit standalone upgrade
 predecessor is **v0.8.0**; future unassigned minors (for example 0.10.0) still
-refuse. Public stable remains 0.8.0 and its artifacts are immutable; the ten
-manifests and CMake/native version are aligned at 0.9.0 on the unpublished
-branch, and both standalone production locks are bound to exact local 0.9.0
-archives built from clean `811d616`. Iteration 558 closes local prepublication
-verification: full `pnpm check` **1437/303/0/0** (1740 total), bundled CTest
-**56/56**, GCC 8.3 CTest **57/57**, foundation CTest **36/36**, four exact-
-archive Windows consumers, SBOM/known-secret audits, ten npm dry-runs and
-Windows standalone candidates/lifecycle checks pass. No 0.9.0 tag or public
-archive exists at this prepublication checkpoint. [Iteration
-556](docs/ITERATION_556.md), [Iteration 557](docs/ITERATION_557.md) and
-[Iteration 558](docs/ITERATION_558.md) record the baseline, archive/lock
-binding and verification closure.
+refuse. The ten manifests and CMake/native version are aligned at 0.9.0, both
+standalone production locks bind exact local archives from clean `811d616`,
+and Iteration 558 closed local prepublication verification: full `pnpm check`
+**1437/303/0/0** (1740 total), bundled CTest **56/56**, GCC 8.3 CTest
+**57/57**, foundation CTest **36/36**, four exact-archive Windows consumers,
+SBOM/known-secret audits, ten npm dry-runs and Windows standalone
+candidates/lifecycle checks. Iteration 559 records public publication of five
+GitHub Releases/tags and ten exact npm packages, public main `2cb0fda` with
+hosted-only test fixture fixes and post-tag publisher guard, full local
+`pnpm check` **1438/303/0/0** (1741 total), successful public foundation/GCC
+8.3 runs, successful hosted standalone build/verify/publish and final public
+file/manifest/checksum/provenance verification, plus the retained
+post-publication Windows MSI NLA failure. [Iteration
+556](docs/ITERATION_556.md), [Iteration 557](docs/ITERATION_557.md),
+[Iteration 558](docs/ITERATION_558.md) and
+[Iteration 559](docs/ITERATION_559.md).
+
+- [ ] Fix the public 0.9.0 Windows NLA regression in a separate aligned
+  follow-up release: remove unconditional `WINPR_NATIVE_SSPI=0` for ordinary
+  Windows workers (retain WinPR SSPI/legacy OpenSSL provider only where
+  restricted-admin PasswordHash requires it), add regression coverage for
+  Windows Server loopback NLA, rebuild exact archives/locks, and publish new
+  immutable artifacts without replacing 0.9.0 or moving tags.
 
 Pre-release audit hardening (2026-12-27): `WorkerProcess.connect()` now reserves
 its single connection attempt immediately before the first await and rejects
@@ -3305,23 +3323,27 @@ tracked in [V1_ACCEPTANCE_MATRIX.md](docs/V1_ACCEPTANCE_MATRIX.md). Local code,
 unit and linked-worker work may proceed without a VM or physical printer; live
 and device cases remain open until actually run.
 
-- [~] IN PROGRESS - Scoped v0.9.0 capability release preparation on
-  `release/0.9.0` from `master` `9b0d2d1`. Frozen scope, named claims,
-  limitations and open V1 gates are in [RELEASE_0_9_0.md](docs/RELEASE_0_9_0.md);
-  the explicit v0.8.0 standalone predecessor seed/manifest controls and scope
-  baseline are in [Iteration 556](docs/ITERATION_556.md). Ten manifests and
-  CMake/native project are aligned at 0.9.0, both standalone locks are bound to
-  exact local archives from clean `811d616`, and Windows bundled CTest 56/56,
-  GCC 8.3 CTest 57/57 and foundation CTest 36/36 pass
-  ([Iteration 557](docs/ITERATION_557.md)). [Iteration
-  558](docs/ITERATION_558.md) closes local prepublication verification: full
-  versioned `pnpm check` 1437 passed / 303 skipped / 0 failed / 0 cancelled
-  (1740 total), four exact-archive Windows consumers, SBOM/known-secret audits,
-  ten npm publish dry-runs, and Windows standalone payload/MSI/ZIP candidates
-  with supervisor 10/10 and portable 1/1 tests. Public delivery (GitHub Releases
-  and npmjs) remains the separate next step; public 0.8.0 artifacts/tags stay
-  immutable and raw USB/URBDRC stays on its unmerged separate branch with
-  DEVICE-03 open.
+- [~] IN PROGRESS - Scoped v0.9.0 capability release published; follow-up
+  qualification fix remains open. Frozen scope, named claims, limitations and
+  open V1 gates are in [RELEASE_0_9_0.md](docs/RELEASE_0_9_0.md); the explicit
+  v0.8.0 standalone predecessor seed/manifest controls and scope baseline are in
+  [Iteration 556](docs/ITERATION_556.md). Ten manifests and CMake/native project
+  are aligned at 0.9.0, both standalone locks bind exact local archives from
+  clean `811d616`, and Windows bundled CTest 56/56, GCC 8.3 CTest 57/57 and
+  foundation CTest 36/36 pass ([Iteration 557](docs/ITERATION_557.md)).
+  [Iteration 558](docs/ITERATION_558.md) closes local prepublication
+  verification (full `pnpm check` 1437/303/0/0, exact consumers, SBOM/secret
+  audits, dry-runs, candidates). [Iteration 559](docs/ITERATION_559.md) records
+  public delivery: five GitHub Releases/tags and ten exact npm 0.9.0 packages
+  public/latest with provenance, public core `main` `2cb0fda` with hosted-only
+  fixture fixes and narrow post-tag standalone publisher guard, final public
+  standalone files/manifest/checksum verification, public foundation/GCC 8.3
+  and standalone build/verify/publish success. The post-publication exact
+  Windows MSI Windows Server 2025 loopback NLA qualification remains failed
+  (`RDP_CONNECT_FAILED`; diagnostic native-SSPI override passes), so public
+  0.9.0 artifacts stay immutable for a separate aligned follow-up release.
+  Public 0.8.0 artifacts/tags stay immutable and raw USB/URBDRC stays on its
+  unmerged separate branch with DEVICE-03 open.
 
 - [x] DONE - Scoped v0.8.0 capability release. Published in ten exact npm
   packages, five GitHub Releases and final standalone distributions; public

@@ -1,11 +1,16 @@
 # Building the foundation
 
-Current public release is **0.8.0**. The scoped connection-core release and final
-public delivery are complete; fresh public registry-only consumers and final
-public DEB/RPM Astra/RED OS upgrades pass, while prepublication exact-archive
-consumers, native/compiler CTest and SBOM/secret audits remain separately
-recorded source/build evidence.
-[Public sources, final files and remaining limits](RELEASE_0_8_0.md#public-delivery).
+Current public release is **0.9.0**. Five GitHub Releases/tags and ten exact npm
+packages are public; hosted public source CI and standalone build/verify/publish
+pass, and the seven final standalone files/manifest/checksum list were
+downloaded and hash-verified. The separate post-publication exact Windows MSI
+resource qualification retains a failure on Windows Server 2025 loopback NLA
+after the certificate prompt; diagnostics isolate `WINPR_NATIVE_SSPI=0` in 0.9.0
+and a native-SSPI diagnostic override passes. Public 0.9.0 bytes are immutable;
+the fix requires a separate aligned follow-up release. Prepublication
+exact-archive consumers, native/compiler CTest and SBOM/secret audits remain
+separately recorded source/build evidence.
+[Public sources, final files and remaining limits](RELEASE_0_9_0.md#public-delivery).
 Older version-specific checkpoints below retain their original scope.
 
 For current installation, architecture and release reading paths start with the

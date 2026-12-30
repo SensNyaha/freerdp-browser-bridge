@@ -1,16 +1,16 @@
 {
   "name": "@freerdp-bridge/standalone",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@freerdp-bridge/standalone",
-      "version": "0.9.0",
+      "version": "0.9.1",
       "license": "MIT",
       "dependencies": {
-        "@freerdp-bridge/api": "0.9.0",
-        "@freerdp-bridge/runtime-linux-x64-gnu": "0.9.0",
+        "@freerdp-bridge/api": "0.9.1",
+        "@freerdp-bridge/runtime-linux-x64-gnu": "0.9.1",
         "@sinclair/typebox": "0.34.41",
         "fastify": "5.12.5",
         "jose": "6.2.13"
@@ -147,14 +147,14 @@
       }
     },
     "node_modules/@freerdp-bridge/api": {
-      "version": "0.9.0",
-      "resolved": "https://registry.npmjs.org/@freerdp-bridge/api/-/api-0.9.0.tgz",
-      "integrity": "sha512-V+0yW1uez2AdrG1Iix8RLiaZZt3VXituAw4QcRu7BAZboQtSFs4zNdNH1pkjJwPMoQYf/I4ohQ14/hznanRN1Q==",
+      "version": "0.9.1",
+      "resolved": "https://registry.npmjs.org/@freerdp-bridge/api/-/api-0.9.1.tgz",
+      "integrity": "sha512-L+PJe5LsGK4qBsukOniulyY1mgFlcr9GNdduM0PzQGxMFv2pZDbCjGRphWey3ulaOWRtzAAbKqeAFvuwTslJVg==",
       "license": "MIT",
       "dependencies": {
-        "@freerdp-bridge/config": "0.9.0",
-        "@freerdp-bridge/node": "0.9.0",
-        "@freerdp-bridge/protocol": "0.9.0",
+        "@freerdp-bridge/config": "0.9.1",
+        "@freerdp-bridge/node": "0.9.1",
+        "@freerdp-bridge/protocol": "0.9.1",
         "@sinclair/typebox": "0.34.41",
         "fastify": "5.12.5",
         "pino": "10.4.0",
@@ -166,9 +166,9 @@
       }
     },
     "node_modules/@freerdp-bridge/config": {
-      "version": "0.9.0",
-      "resolved": "https://registry.npmjs.org/@freerdp-bridge/config/-/config-0.9.0.tgz",
-      "integrity": "sha512-RivhJ9AJvffgHxqVoMWoqa1ANMLZAa+Tv75i+rj1xfYDEDFqd1jyl0+NyCwWvYAYONGMI/vhiTqbF8kAfuotjA==",
+      "version": "0.9.1",
+      "resolved": "https://registry.npmjs.org/@freerdp-bridge/config/-/config-0.9.1.tgz",
+      "integrity": "sha512-kCL046SAwR41twZISvC142176cezCn9ETHolYKkjKtaNEG1kXfIp13a+GTv6Ed8CUmabNEpA/Fino5oMSLc0JA==",
       "license": "MIT",
       "dependencies": {
         "@sinclair/typebox": "0.34.41"
@@ -178,35 +178,41 @@
       }
     },
     "node_modules/@freerdp-bridge/node": {
-      "version": "0.9.0",
-      "resolved": "https://registry.npmjs.org/@freerdp-bridge/node/-/node-0.9.0.tgz",
-      "integrity": "sha512-WwO2/VGHs1JD/LHrRRC92Pr4SMTZ+tUlgZiBOnvjuNbhdNA59o7dBZIdrWWZPjazUYTCynqrCkfG49S9iIQMAg==",
+      "version": "0.9.1",
+      "resolved": "https://registry.npmjs.org/@freerdp-bridge/node/-/node-0.9.1.tgz",
+      "integrity": "sha512-RaaaCm/3pMDhk0fQ4X9vKLR/lylvSM3z0ZsxV4Dcr7MN+5YgfaWG9f0Mg5y7Pz1eow818K+z5maWgNlGZuSHew==",
       "license": "MIT",
       "dependencies": {
-        "@freerdp-bridge/config": "0.9.0",
-        "@freerdp-bridge/protocol": "0.9.0"
+        "@freerdp-bridge/config": "0.9.1",
+        "@freerdp-bridge/protocol": "0.9.1"
       },
       "engines": {
         "node": ">=24 <25"
       }
     },
     "node_modules/@freerdp-bridge/protocol": {
-      "version": "0.9.0",
-      "resolved": "https://registry.npmjs.org/@freerdp-bridge/protocol/-/protocol-0.9.0.tgz",
-      "integrity": "sha512-+HSW5AUNx79+wAbOl7J4hxClT8MuV7hs87D+wJPcAbyC3k4C5oYoUY0zsazZyWkb0sSw9FRwDAy/M0N9IrwGgQ==",
+      "version": "0.9.1",
+      "resolved": "https://registry.npmjs.org/@freerdp-bridge/protocol/-/protocol-0.9.1.tgz",
+      "integrity": "sha512-oJ6DWatgmG3oqF1INC1hOqbaw3XgJc8d1y+HTQO5NqpSxwBWHYU+9eiP9XEN6z6aZQlvVqY9O/EGHi8Ezx3vSQ==",
       "license": "MIT",
       "engines": {
         "node": ">=24 <25"
       }
     },
     "node_modules/@freerdp-bridge/runtime-linux-x64-gnu": {
-      "version": "0.9.0",
-      "resolved": "https://registry.npmjs.org/@freerdp-bridge/runtime-linux-x64-gnu/-/runtime-linux-x64-gnu-0.9.0.tgz",
-      "integrity": "sha512-Me9BG3GhREnkIVjcoVszP8P8KfGOHNE2k8J2TqRQVQWifJEEWTOSRuzASJ/VxRNhPUI3igc6EEI2EqrJZ98NLA==",
-      "cpu": ["x64"],
-      "libc": ["glibc"],
+      "version": "0.9.1",
+      "resolved": "https://registry.npmjs.org/@freerdp-bridge/runtime-linux-x64-gnu/-/runtime-linux-x64-gnu-0.9.1.tgz",
+      "integrity": "sha512-FqZVlqE0pDmElZANo1eD1uUQ5KeSlA1wjCUdUvTVUMLegsgwrXRV8lO46hVg9QYD4WHs3gu3A3/Jt1GZlF6KHw==",
+      "cpu": [
+        "x64"
+      ],
+      "libc": [
+        "glibc"
+      ],
       "license": "SEE LICENSE IN THIRD_PARTY_NOTICES.md",
-      "os": ["linux"],
+      "os": [
+        "linux"
+      ],
       "bin": {
         "freerdp-bridge-process-query": "runtime/bin/rdp-process-query",
         "freerdp-bridge-runtime-check": "runtime/bin/rdp-runtime-check",

@@ -780,7 +780,13 @@ case marked **live** or **device**.
   Windows Server 2025/Ubuntu 24.04 standalone acceptance, fresh public
   registry-only consumers and final public DEB/RPM Astra/RED OS 0.7.0-to-0.8.0
   upgrades pass for public 0.8.0 bytes ([RELEASE_0_8_0](RELEASE_0_8_0.md#public-delivery));
-  wider Windows/XRDP/platform application profiles remain open.
+  public 0.9.0 hosted standalone build/verify/publish and final file hash
+  read-back pass ([RELEASE_0_9_0](RELEASE_0_9_0.md#public-delivery)), but the
+  exact public 0.9.0 Windows MSI post-publication Windows Server 2025 loopback
+  NLA qualification remains **failed/open** (diagnosed forced
+  `WINPR_NATIVE_SSPI=0`; diagnostic native-SSPI override passes); fresh public
+  0.9.0 registry-only consumer and final public Astra/RED OS upgrade suites were
+  not run; wider Windows/XRDP/platform application profiles remain open.
   [Iteration 539](ITERATION_539.md) re-records the physical device, wider
   Windows Server/application and related open blockers; [Iteration 545](ITERATION_545.md)
   closes the named live CON-02 Windows Server 2022 RD Gateway profile; the
@@ -816,12 +822,17 @@ case marked **live** or **device**.
   local prepublication verification: full `pnpm check` 1437/303/0/0 (1740
   total), bundled CTest 56/56, GCC 8.3 CTest 57/57, foundation CTest 36/36,
   four exact-archive Windows consumers, SBOM/known-secret audits, ten npm
-  dry-runs and Windows standalone candidates/lifecycle checks pass. Public
-  GitHub/npm publication remains the separate next step. Public 0.8.0
-  artifacts/tags remain immutable and no v0.9.0 or v1.0.0 publication/provenance
-  claim is made yet. Wider V1 profiles and v1.0.0 provenance remain open;
-  [Iteration 539](ITERATION_539.md) confirms no v1.0.0 candidate is declared
-  while 0.8.0 remains frozen and immutable.
+  dry-runs and Windows standalone candidates/lifecycle checks pass.
+  [Iteration 559](ITERATION_559.md) records public 0.9.0 delivery: five GitHub
+  Releases/tags, ten exact npm latest/SRI/provenance packages, public core main
+  `2cb0fda` (tag remains `514d11e`), hosted foundation/GCC 8.3 success, hosted
+  standalone build/verify/publish, and final public standalone file/manifest/
+  checksum hash verification. The retained post-publication exact Windows MSI
+  loopback NLA qualification failure and diagnostic native-SSPI isolation remain
+  an open gate; public 0.9.0 bytes are immutable and require a separate aligned
+  follow-up release. Public 0.8.0 artifacts/tags remain immutable; V1 profiles
+  and v1.0.0 provenance remain open. [Iteration 539](ITERATION_539.md) confirms
+  no v1.0.0 candidate is declared.
 
 ## Optional Stage 11
 

@@ -4,12 +4,20 @@
 Node.js для HTTP/WebSocket API. FreeRDP выполняется вне процесса Node.js.
 Можно встроить bridge в существующий backend или установить отдельную службу.
 
-Опубликованный релиз **0.8.0** добавляет явные HTTP CONNECT/SOCKS5
-proxy-маршруты, настройки TLS и сертификатного имени, сохраняемое доверие
-сертификатам, ограниченное пересоздание worker-процесса, idle-timeout, безопасное
-снятие ввода и включаемое диагностическое логирование.
-[Статус публикации, приёмка и границы поддержки](docs/RELEASE_0_8_0.md).
-Явные ограничения CON-03/CON-05 и более широкие V1-профили остаются открытыми.
+Опубликованный релиз **0.9.0** добавляет policy-gated перенаправление host-drive
+через RDPDR без драйвера, а также включает принятые после 0.8.0 транспортные,
+redirection и именованные local/live проверки. Десять exact npm-пакетов, пять
+GitHub Releases и standalone-установщики опубликованы; точные публичные файлы
+сверены по SHA-256/манифесту и provenance.
+[Статус публикации, приёмка и границы поддержки](docs/RELEASE_0_9_0.md).
+Пост-публикационная проверка установленного Windows MSI на Windows Server 2025
+(NLA loopback) остаётся открытой и зафиксирована в отчёте; публичные 0.9.0
+артефакты не заменяются. Более широкие V1-профили и DEVICE-03 USB/URBDRC
+остаются открытыми. Опубликованные 0.8.0 артефакты и теги неизменны.
+В 0.8.0 добавлены явные HTTP CONNECT/SOCKS5 proxy-маршруты, настройки TLS и
+сертификатного имени, сохраняемое доверие сертификатам, ограниченное
+пересоздание worker-процесса, idle-timeout, безопасное снятие ввода и
+включаемое диагностическое логирование. [Отчёт 0.8.0](docs/RELEASE_0_8_0.md).
 В 0.7.0 добавлена ограниченная инвентаризация устройств хоста через Node SDK,
 четыре серверных адаптера и отдельную команду standalone.
 [API инвентаризации](DEVICE_REDIRECTION.md), [команда оператора](docs/STANDALONE.md#operator-only-host-inventory).
@@ -24,7 +32,7 @@ proxy-маршруты, настройки TLS и сертификатного �
 
 | Задача | С чего начать |
 | --- | --- |
-| Установить отдельный web-сервер с приватным Node.js | [Standalone: установка и эксплуатация](docs/STANDALONE.md), [скачать 0.8.0](https://github.com/SensNyaha/freerdp-browser-bridge/releases/tag/v0.8.0) |
+| Установить отдельный web-сервер с приватным Node.js | [Standalone: установка и эксплуатация](docs/STANDALONE.md), [скачать 0.9.0](https://github.com/SensNyaha/freerdp-browser-bridge/releases/tag/v0.9.0) |
 | Подключить к Fastify | [Реальный проект Fastify](docs/FASTIFY_USAGE.md) |
 | Подключить к NestJS | [Реальный проект NestJS](docs/NESTJS_USAGE.md) |
 | Подключить к Node HTTP/HTTPS | [Реальный проект node:http](docs/NODE_HTTP_USAGE.md) |
@@ -36,10 +44,10 @@ proxy-маршруты, настройки TLS и сертификатного �
 Например, Express на Linux x64/glibc:
 
 ```sh
-npm install express@5.3.0 @freerdp-bridge/express@0.8.0 @freerdp-bridge/runtime-linux-x64-gnu@0.8.0
+npm install express@5.3.0 @freerdp-bridge/express@0.9.0 @freerdp-bridge/runtime-linux-x64-gnu@0.9.0
 ```
 
-На Windows x64 выбирайте `@freerdp-bridge/runtime-win32-x64@0.8.0`.
+На Windows x64 выбирайте `@freerdp-bridge/runtime-win32-x64@0.9.0`.
 Готовым npm/standalone комплектам не нужен системный FreeRDP или компилятор.
 Для standalone не нужен и глобальный Node.js. macOS, ARM и musl этими
 проверками не приняты.

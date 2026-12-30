@@ -2,21 +2,41 @@
 
 ## Status
 
-**Prepublication acceptance — all local gates pass; no 0.9.0 tag, public
-archive or publication has been made yet.** Candidate branch `release/0.9.0`
-was created from shared `master` `9b0d2d1` on 2026-12-30. The ten product
-manifests and CMake/native project are aligned at **0.9.0**, and both standalone
-production locks are bound to exact local 0.9.0 archives built from clean
-source commit `811d616`. The current public stable release remains **0.8.0**;
-published 0.8.0 tags and artifacts stay immutable. Local verification and
-prepublication evidence are recorded below; hosted/public publication is
-separate and not yet performed.
+**Published 0.9.0 with one retained post-publication qualification failure and
+all V1/1.0 gates still open.** Release branch `release/0.9.0` was created from
+shared `master` `9b0d2d1` on 2026-12-30. All ten product manifests and the
+CMake/native project are aligned at **0.9.0**, and both standalone production
+locks are bound to the exact local 0.9.0 archives built from clean source
+commit `811d616`.
 
-This is a scoped capability release over public 0.8.0, not a v1.0.0 release.
-It adds policy-gated driver-free RDPDR host-drive redirection and incorporates
-the accepted post-0.8.0 transport, redirection and named local/live gates
-recorded below. Remaining V1 gates stay open (see [Not in the 0.9.0
+All five public GitHub Releases/tags and all ten exact npm packages are public
+**0.9.0** (npm latest, matching SRI and registry provenance subject digests).
+The public standalone release workflow built, verified and published the seven
+final standalone files, manifest and checksum list from `sourceCommit`
+`2cb0fdaddf7d694c19b43b6709a493430491204e`; the immutable public `v0.9.0` tag
+remains **514d11e9d1bc1c90b1b1a45999bb88b54f5899c5**. The post-tag hosted-only
+test/fixture and publisher fixes are recorded explicitly in
+[Public delivery](#public-delivery).
+
+The scoped **0.9.0** release is not a v1.0.0 release. It adds policy-gated
+driver-free RDPDR host-drive redirection and incorporates the accepted
+post-0.8.0 transport, redirection and named local/live gates recorded below.
+Remaining V1 gates stay open (see [Not in the 0.9.0
 scope](#not-in-the-090-scope)).
+
+**Retained public qualification failure:** the post-publication exact Windows
+MSI resource qualification failed on Windows Server 2025 loopback NLA with
+`RDP_CONNECT_FAILED` after an accepted certificate prompt. The exact public
+0.9.0 worker forces `WINPR_NATIVE_SSPI=0`; an ephemeral diagnostic override to
+native SSPI passed the same installed MSI flow, isolating the regression to
+that Node-worker environment setting. Published 0.9.0 bytes are not replaced;
+the public 0.9.0 artifact set remains immutable and the correction requires a
+separate aligned follow-up release. The failure and diagnostic evidence are
+recorded under [Public delivery](#public-delivery).
+
+The explicit standalone upgrade predecessor for a 0.9.0 release is **v0.8.0**.
+Future unassigned minors (for example 0.10.0) still refuse until their own
+explicit seed is added. Published 0.8.0 tags and artifacts remain immutable.
 
 The explicit standalone upgrade predecessor for a 0.9.0 release is **v0.8.0**.
 Future unassigned minors (for example 0.10.0) still refuse until their own
@@ -102,9 +122,11 @@ and the complete v1.0.0 provenance/acceptance matrix.
 | Exact 0.9.0 archives and both standalone production locks | Done in Iteration 557: exact local 0.9.0 JS/native archives built from clean `811d616`; both locks advanced from 0.8.0 to 0.9.0 and archive metadata/SHA-512 verified against the locks |
 | Versioned Windows/Linux checks, native/GCC 8.3 CTest | Done in Iteration 558: full versioned `pnpm check` **1437 passed / 303 skipped / 0 failed / 0 cancelled** (1740 total); Windows bundled CTest **56/56**; GCC 8.3 container CTest **57/57**; Windows foundation CTest **36/36** after a retained transient failure and unchanged rerun |
 | Local standalone/consumer/SBOM/secret verification feasible for this slice | Done in Iteration 558: Windows exact-archive consumers **4/4** (HTTP/Express/NestJS/Fastify); Windows SBOM validation and known-secret audit pass; **10/10** isolated npm publish dry-runs pass; Windows standalone payload/MSI/ZIP candidates pass supervisor **10/10** and portable lifecycle **1/1** tests |
-| Public tags/archives/publication | Not yet performed at this prepublication checkpoint; public 0.8.0 remains immutable. Publication to GitHub and npmjs is a separate step after this checkpoint |
+| Public tags, Releases and npm packages | Done in Iteration 559: five public `v0.9.0` annotated tags/Releases and all ten exact npm `0.9.0` packages are public/latest with matching SRI and provenance subject digests; public 0.8.0 remains immutable |
+| Public source and hosted standalone publication | Done in Iteration 559: public core `main` `2cb0fda` passes foundation and GCC 8.3 CI; standalone run `52708555727` builds both platforms, verifies, and publishes all seven installers/source companions, manifest and checksum list (exact downloads verified) |
+| Public post-publication Windows MSI resource qualification | **OPEN — retained failure:** exact public 0.9.0 MSI fails Windows Server 2025 loopback NLA with `RDP_CONNECT_FAILED` in <400 ms after the accepted certificate prompt; no-drive control fails identically; diagnostic native-SSPI override passes. Root cause isolated to forced `WINPR_NATIVE_SSPI=0`; fix belongs to a separate aligned release, not replacement of public 0.9.0 |
 
-## Required gates before publication or tagging
+## Required gates before publication or tagging (prepublication checkpoint)
 
 1. Keep the explicit standalone upgrade predecessor at **v0.8.0** and preserve
    immutable public 0.8.0 tags/artifacts.
@@ -122,8 +144,9 @@ and the complete v1.0.0 provenance/acceptance matrix.
 6. Only after all local gates pass and explicit publication authorization is
    given, tag and perform hosted/public delivery as a separate recorded step.
 
-All local gates above pass. No public tag, Release or npm publication is
-claimed at this checkpoint; public delivery must be recorded separately.
+All local gates above passed at the Iteration 558 prepublication checkpoint.
+The separate hosted/public delivery and its retained post-publication failure
+are recorded in [Public delivery](#public-delivery).
 
 ## Acceptance
 
@@ -185,9 +208,9 @@ claimed at this checkpoint; public delivery must be recorded separately.
 
 ### Exact local npm archives
 
-These ten exact local archives are bound into both standalone production locks
-and were built from clean commit `811d616`; they are not public until the
-separate GitHub/npm publication step succeeds.
+These ten exact local archives are bound into both standalone production locks,
+were built from clean commit `811d616`, and are now the public npm and Release
+0.9.0 bytes verified under [Public delivery](#public-delivery).
 
 | Package | Bytes | SHA-256 |
 | --- | --- | --- |
@@ -202,6 +225,156 @@ separate GitHub/npm publication step succeeds.
 | `@freerdp-bridge/runtime-linux-x64-gnu@0.9.0` | 76905309 | `760beafae0ae5e1e07a993d59a1958cacb8e98ff278df089ce5740b22a232df7` |
 | `@freerdp-bridge/runtime-win32-x64@0.9.0` | 7198105 | `ac7fa784187503b8fb973ba188a6194edf1c23e6ece874dca87d05acbc9f0281` |
 
-No 0.9.0 tag, GitHub Release or npm publication exists at this prepublication
-checkpoint. Hosted/public delivery, public asset read-back and final public
-identity evidence are recorded separately after execution.
+Those archives are now public as the exact registry/release bytes listed under
+[Public delivery](#public-delivery).
+
+## Public delivery
+
+Private immutable `v0.9.0` identifies
+`880930d1cf9ffb90811ccf952a2db1ca6528a62d` (tag object
+`5bb333b50ec2cc321afba2f9b15b69b3ccda3019`; the tag was not moved). The public
+core tag `v0.9.0` identifies
+`514d11e9d1bc1c90b1b1a45999bb88b54f5899c5`; its annotated tag object is
+`ac6bd22233ecb67040b58430d03a3c704ca4ee1e` and core release ID is `503498760`.
+Public 0.8.0 tags, releases and artifacts remain published and unchanged.
+
+| Repository | Public source | Tag object | Release ID | Public npm workflow |
+| --- | --- | --- | --- | --- |
+| [freerdp-browser-bridge](https://github.com/SensNyaha/freerdp-browser-bridge/releases/tag/v0.9.0) | `514d11e` | `ac6bd22233ecb67040b58430d03a3c704ca4ee1e` | `503498760` | [52691796549](https://github.com/SensNyaha/freerdp-browser-bridge/actions/runs/52691796549) (attempt 2) |
+| [freerdp-bridge-fastify](https://github.com/SensNyaha/freerdp-bridge-fastify/releases/tag/v0.9.0) | `0dd0a42` | `23bd4b1bd8203ca7859af58d565030fb104be6b9` | `503547871` | [52699461975](https://github.com/SensNyaha/freerdp-bridge-fastify/actions/runs/52699461975) (attempt 2) |
+| [freerdp-bridge-nestjs](https://github.com/SensNyaha/freerdp-bridge-nestjs/releases/tag/v0.9.0) | `095e5f1` | `ad45d2f2721563562b165b17fd0f86c42d79a681` | `503549309` | [52699561695](https://github.com/SensNyaha/freerdp-bridge-nestjs/actions/runs/52699561695) |
+| [freerdp-bridge-http](https://github.com/SensNyaha/freerdp-bridge-http/releases/tag/v0.9.0) | `578fb5e` | `fe906801965db8287428e9389eec371f083cb51c` | `503550012` | [52699656349](https://github.com/SensNyaha/freerdp-bridge-http/actions/runs/52699656349) |
+| [freerdp-bridge-express](https://github.com/SensNyaha/freerdp-bridge-express/releases/tag/v0.9.0) | `af342f9` | `9add48dcbb862764c7355dff7975cd99a928bf1c` | `503555880` | [52700543912](https://github.com/SensNyaha/freerdp-bridge-express/actions/runs/52700543912) |
+
+Final public verification (`build/560-verify-public-2.log`,
+`build/public-0.9.0/acceptance.json`) downloaded all five Releases and verified
+their asset counts/digests/delivery manifests (core 16 assets; each adapter 2),
+all ten npm packages as latest **0.9.0** with matching SHA-512 integrity,
+repository URLs and registry provenance/SLSA attestation subject digests, and
+the seven final standalone files plus `standalone-manifest.json` and
+`freerdp-bridge-0.9.0-standalone-SHA256SUMS.txt`. Core npm workflow
+`52691796549` and Fastify npm workflow `52699461975` passed on attempt 2;
+NestJS, HTTP and Express passed attempt 1. All ten packages are public exact
+and latest. The local verifier's first run stopped on a verifier-only
+archive-integrity lookup omission (`file.integrity` was not mapped from
+`manifest.packages`); the corrected verifier passed without changing any
+public artifact.
+
+### Public source and standalone delivery
+
+Public core `main` was advanced for hosted-only test fixture fixes and the
+explicit post-tag delivery guard to
+`2cb0fdaddf7d694c19b43b6709a493430491204e`. The immutable `v0.9.0` tag was not
+moved. GitHub compare `514d11e...2cb0fda` is `ahead` by 5 commits with only
+these changed files, none of which enter packaged product bytes:
+
+- `tests/integration/browser-spool.test.mjs`
+- `tests/integration/worker.test.mjs`
+- `tests/packaging/standalone-portable.test.mjs`
+- `tests/unit/standalone-release-publish.test.mjs`
+- `scripts/standalone/release-publish.mjs`
+- `scripts/standalone/release-preflight.mjs`
+
+The standalone publisher now accepts a tag descendant only after GitHub
+Compare API proof that the tag is the merge base and every changed path is
+inside `tests/**` or the two standalone publisher modules that do not affect
+installer bytes; exact equality remains the normal case. The local full
+`pnpm check` after that guard passed **1438 passed / 303 skipped / 0 failed / 0
+cancelled** (1741 tests, 1003.6 s; `build/560-check.log`). Public foundation
+run `52708555840` and GCC 8.3 foundation run `52708555815` passed on attempt 1
+at `2cb0fda`.
+
+Standalone workflow run
+[52708555727](https://github.com/SensNyaha/freerdp-browser-bridge/actions/runs/52708555727)
+at `2cb0fda` passed `plan`, both `build` jobs, `verify` and `publish` on
+attempt 1 (publish uploaded 9 assets and confirmed exact readback; attempt 2
+rerun repeated build/verify/publish idempotently). The same workflow's
+**Published Windows MSI resource qualification / installed** job failed on
+both attempts, so the workflow's overall conclusion is `failure`. All other
+hosted/public gates above are independently green.
+
+Retained standalone/public delivery history:
+
+- Run `52700055621` (`fe869f6`): Windows portable test failed cold-start
+  readiness at the original 15 s deadline on both attempts; the test budget was
+  increased to 60 s (product unchanged).
+- Run `52702679054` (`c2fdeca`): Windows portable fixture assumed `icacls`
+  could set a permissive ACL on an ordinary user directory; the fixture was
+  replaced with a normal inherited-ACL non-private scratch root without
+  changing the refusal assertion or product.
+- Run `52703834923` (`e0658ab`): both platform builds and verify passed, but
+  `publish` failed with `STANDALONE_RELEASE_TAG_CHANGED` because the immutable
+  tag points to `514d11e` while post-tag test fixes moved `main`. The explicit
+  narrow tag-descendant proof above was then added at `2cb0fda`.
+- Earlier hosted foundation attempts exposed hosted-only fixture variance
+  (`browser-spool.test.mjs` backpressure pacing and `worker.test.mjs`
+  framed-pipes fixture); the test-only fixes are `fe869f6` and `0a2d7ea`.
+  Final public foundation/GCC 8.3 at `2cb0fda` pass without weakening product
+  assertions.
+
+### Retained post-publication Windows MSI qualification failure
+
+The exact public `freerdp-bridge-0.9.0-win32-x64.msi` (`49ced0eb25707ffbf4a1e5
+bd9acfe8d521565717a07ae8330fda33808ffe78cb`) fails the post-publication
+Windows Server 2025 LocalService/loopback-RDP qualification. Both workflow
+attempts failed in the RDP connect phase and fully cleaned up the installed
+service, account, RDP state and VHD.
+
+Bounded diagnostic evidence was then collected on retained workflow runs
+(`diag` branches, since deleted; logs/evidence under `build/560-*`):
+
+- Run `52713580527` with bounded failure-state diagnostics: one accepted
+  certificate prompt, `certificateFailed: false`, then session state `failed`
+  with `RDP_CONNECT_FAILED` after **342 ms**.
+- Run `52715057162` repeating the same exact MSI with drive redirection omitted:
+  identical `RDP_CONNECT_FAILED` after **220 ms** and one prompts, proving the
+  failure is not in RDPDR/managed drives.
+- Run `52715057347`: as a diagnostic only, after MSI install and before service
+  restart, the ephemeral installed service's
+  `worker-environment.js` was changed from `env.WINPR_NATIVE_SSPI = '0'` to
+  `'1'`; the same installed flow then passed (`accepted: true`, full installed
+  service/RDP/HTTP/RDPDR verification, cleanup and manifest shell data). This
+  is **not** acceptance of the unmodified public artifact; it isolates the
+  failure to the 0.9.0 `WorkerProcess` forcing WinPR SSPI (`WINPR_NATIVE_SSPI=0`)
+  for all Windows workers. The 0.8.0 post-publication run `51800413447` on
+  2026-12-25 passed the same qualification before that environment change; a
+  further 2026-12-30 rerun of the old 0.8.0 workflow stopped in a unit-level
+  PowerShell timeout before reaching the MSI and is retained only as an
+  inconclusive rerun (`build/560-080-qual-job.log`).
+
+Public 0.9.0 npm/standalone bytes are immutable and are not replaced. The
+post-publication Windows MSI resource qualification remains **open/failed** for
+0.9.0 and requires a separate aligned follow-up release (for example 0.9.1)
+with its own exact archives, locks and public delivery. This does not change
+the published 0.9.0 release acceptance manifest's declared scope
+(`realRdpDesktop: false`, `upgradeFrom: "0.8.0"`); no claim is made that the
+exact public 0.9.0 MSI passed loopback NLA/desktop resource qualification.
+Fresh public registry-only consumer projects and final public DEB/RPM
+Astra/RED OS 0.9.0 installed-upgrade suites were not run in this iteration; no
+such claim is made here. The prepublication local archive/candidate, CTest,
+consumer, SBOM and dry-run evidence above remains separately scoped source/build
+evidence.
+
+### Final public standalone files
+
+`standalone-manifest.json` SHA-256 is
+`b0563949d898fae52a66cff5c46f872d1999e128f6b2cb47c8ba83909e3e7de9`;
+`freerdp-bridge-0.9.0-standalone-SHA256SUMS.txt` SHA-256 is
+`9823c4d7f30ee59c75efbfab3eaa38e47cd55746fb59d7597153b9cf162095ef`. All
+eight checksum rows (seven files plus manifest) matched downloaded bytes and
+Release asset digests.
+
+| Final public file | Bytes | SHA-256 |
+| --- | --- | --- |
+| `freerdp-bridge_0.9.0_amd64.deb` | 122542198 | `12ea9d933fd94757747ea0a751dfb211ec0b15957ad708a9389ac8832ccef801` |
+| `freerdp-bridge-0.9.0-1.x86_64.rpm` | 123115134 | `d5f2f3a5c941a6b87df8b51d60935690c012a41597890cdd971f972e0e668833` |
+| `freerdp-bridge-0.9.0-corresponding-source-linux-x64-gnu.tar.gz` | 4009729 | `2a291c09c5aa1a269b49d0d624131d5ddbdaec556d76242447b290d3f2c326c6` |
+| `freerdp-bridge-0.9.0-corresponding-source-win32-x64.tar.gz` | 440162 | `f5db37af838869fb5d15dd5eb566c1c68ece65d6550c75d7389b7af8881c1610` |
+| `freerdp-bridge-0.9.0-linux-x64-gnu.tar.gz` | 122907334 | `5efd00adc0bd2fd7ac0c6e3e6004bdc10ac41b3abae85cfe057e073e68b066f2` |
+| `freerdp-bridge-0.9.0-win32-x64.msi` | 37057244 | `49ced0eb25707ffbf4a1e5bd9acfe8d521565717a07ae8330fda33808ffe78cb` |
+| `freerdp-bridge-0.9.0-win32-x64.zip` | 48182108 | `7da1651ab5b7f2f11b5e2fe7c6af18bbf23a437c897fd98ef86f9c3a7e990991` |
+
+All published standalone manifest entries are `candidateOnly: false`;
+portable and installed lifecycle acceptance passed on GitHub Windows Server
+2025 and Ubuntu 24.04 for the 0.8.0-to-0.9.0 upgrade path, with
+`realRdpDesktop: false` for that manifest.
